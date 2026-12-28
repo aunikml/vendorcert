@@ -1,0 +1,18 @@
+[Unit]
+Description=Gunicorn daemon for Vendor Monthly Certificate Management System
+After=network.target postgresql.service
+
+[Service]
+User=www-data
+Group=www-data
+WorkingDirectory=/opt/finance_cert/backend
+EnvironmentFile=/opt/finance_cert/.env
+ExecStart=/opt/finance_cert/backend/.venv/bin/gunicorn \
+    --workers 4 \
+    --bind unix:/run/gunicorn-finance-cert.sock \
+    --timeout 120 \
+    config.wsgi:application
+Restart=always
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,396 @@
+import calendar
+import io
+from datetime import date
+from decimal import Decimal
+from django.db.models import Q, Sum
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+from reportlab.lib.units import mm
+from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image
+
+from aggregation.models import VendorTransaction
+from organizations.models import Organization
+from .models import S3TDSCertificate, Schedule3Template
+
+
+_ONES = [
+    '', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine',
+    'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen',
+    'Seventeen', 'Eighteen', 'Nineteen',
+]
+_TENS = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety']
+
+
+def _int_to_words(n: int) -> str:
+    if n == 0:
+        return 'Zero'
+    if n < 20:
+        return _ONES[n]
+    if n < 100:
+        return f"{_TENS[n // 10]} {_ONES[n % 10]}".strip()
+    if n < 1000:
+        return f"{_ONES[n // 100]} Hundred {_int_to_words(n % 100)}".strip()
+    if n < 1_000_000:
+        return f"{_int_to_words(n // 1000)} Thousand {_int_to_words(n % 1000)}".strip()
+    if n < 1_000_000_000:
+        return f"{_int_to_words(n // 1_000_000)} Million {_int_to_words(n % 1_000_000)}".strip()
+    return f"{_int_to_words(n // 1_000_000_000)} Billion {_int_to_words(n % 1_000_000_000)}".strip()
+
+
+def amount_to_words(amount: Decimal) -> str:
+    whole = int(round(amount))
+    return f"{_int_to_words(whole)} only"
+
+
+def _fmt_tk(val: Decimal) -> str:
+    if val == val.to_integral_value():
+        return f"{int(val):,}"
+    return f"{val:,.2f}"
+
+
+def get_period_date_range(period_type: str, reporting_year: int, period_value: int) -> tuple[date, date]:
+    if period_type == S3TDSCertificate.PERIOD_MONTHLY:
+        start_month = end_month = period_value
+    elif period_type == S3TDSCertificate.PERIOD_QUARTERLY:
+        start_month = (period_value - 1) * 3 + 1
+        end_month = start_month + 2
+    else:
+        start_month = 1 if period_value == 1 else 7
+        end_month = 6 if period_value == 1 else 12
+
+    last_day = calendar.monthrange(reporting_year, end_month)[1]
+    return date(reporting_year, start_month, 1), date(reporting_year, end_month, last_day)
+
+
+def get_vendor_tds_summary(vendor, period_type: str, reporting_year: int, period_value: int) -> dict:
+    period_from, period_to = get_period_date_range(period_type, reporting_year, period_value)
+    months = list(range(period_from.month, period_to.month + 1))
+
+    qs = VendorTransaction.objects.filter(vendor=vendor).filter(
+        Q(payment_date__gte=period_from, payment_date__lte=period_to)
+        | Q(payment_date__isnull=True, batch__reporting_year=reporting_year, batch__reporting_month__in=months)
+    ).order_by('payment_date', 'source_row_number')
+
+    agg = qs.aggregate(
+        total_amount_paid=Sum('total_bill_amount'),
+        total_tax_deducted=Sum('tax_amount'),
+    )
+    total_paid = agg['total_amount_paid'] or Decimal('0.00')
+    total_tax = agg['total_tax_deducted'] or Decimal('0.00')
+
+    return {
+        'period_from': period_from,
+        'period_to': period_to,
+        'transactions': qs,
+        'transaction_count': qs.count(),
+        'total_amount_paid': total_paid,
+        'total_tax_deducted': total_tax,
+        'amount_in_words': amount_to_words(total_tax),
+    }
+
+
+def _tin_checkbox_widget(has_tin: bool) -> Table:
+    yes_mark = 'V' if has_tin else ''
+    no_mark = '' if has_tin else 'V'
+    t = Table(
+        [['Yes', yes_mark, '', 'No', no_mark]],
+        colWidths=[10 * mm, 6 * mm, 8 * mm, 8 * mm, 6 * mm],
+        rowHeights=[5.5 * mm],
+    )
+    t.setStyle(TableStyle([
+        ('FONTNAME', (0, 0), (-1, -1), 'Helvetica'),
+        ('FONTNAME', (1, 0), (1, 0), 'Helvetica-Bold'),
+        ('FONTNAME', (4, 0), (4, 0), 'Helvetica-Bold'),
+        ('FONTSIZE', (0, 0), (-1, -1), 8.5),
+        ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
+        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+        ('BOX', (1, 0), (1, 0), 0.7, colors.black),
+        ('BOX', (4, 0), (4, 0), 0.7, colors.black),
+        ('LEFTPADDING', (0, 0), (-1, -1), 1),
+        ('RIGHTPADDING', (0, 0), (-1, -1), 1),
+        ('TOPPADDING', (0, 0), (-1, -1), 0),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 0),
+    ]))
+    return t
+
+
+def _safe_image(image_field, max_w, max_h):
+    if not image_field or not getattr(image_field, 'path', None):
+        return ''
+    try:
+        return Image(image_field.path, width=max_w, height=max_h, kind='proportional')
+    except Exception:
+        return ''
+
+
+def render_schedule3_pdf(
+    *,
+    serial_no: str,
+    certificate_date,
+    vendor,
+    period_from,
+    period_to,
+    section_code: str,
+    tx_list: list,
+    total_tax_deducted: Decimal,
+    amount_in_words: str,
+    challan=None,
+    signatory_name: str = 'Md. Masud Perves',
+    signatory_designation: str = 'Deputy Manager, Finance & Accounts',
+    withholder_id: str = '',
+    signatory_contact: str = '',
+    template: Schedule3Template | None = None,
+) -> bytes:
+    """Render Schedule 3 – Certificate of Deduction of Tax PDF matching the exact template."""
+    tpl = template or Schedule3Template.get_active()
+    buffer = io.BytesIO()
+    doc = SimpleDocTemplate(
+        buffer,
+        pagesize=A4,
+        leftMargin=15 * mm,
+        rightMargin=15 * mm,
+        topMargin=12 * mm,
+        bottomMargin=12 * mm,
+    )
+
+    org = Organization.get_settings()
+    styles = getSampleStyleSheet()
+    center_bold = ParagraphStyle(
+        'CenterBold',
+        parent=styles['Normal'],
+        alignment=1,
+        fontName='Helvetica-Bold',
+        fontSize=10.5,
+        spaceAfter=2,
+    )
+    center_sub = ParagraphStyle(
+        'CenterSub',
+        parent=styles['Normal'],
+        alignment=1,
+        fontName='Helvetica',
+        fontSize=9.5,
+        spaceAfter=2,
+    )
+    normal_sm = ParagraphStyle('NormalSm', parent=styles['Normal'], fontSize=8.5, leading=11)
+
+    elements = []
+
+    left_img = _safe_image(tpl.left_logo or org.logo, 38 * mm, 14 * mm)
+    right_img = _safe_image(tpl.right_logo, 28 * mm, 16 * mm)
+    if left_img or right_img:
+        logo_row = Table([[left_img, '', right_img]], colWidths=[45 * mm, 95 * mm, 40 * mm])
+        logo_row.setStyle(TableStyle([
+            ('ALIGN', (0, 0), (0, 0), 'LEFT'),
+            ('ALIGN', (2, 0), (2, 0), 'RIGHT'),
+            ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+            ('LEFTPADDING', (0, 0), (-1, -1), 0),
+            ('RIGHTPADDING', (0, 0), (-1, -1), 0),
+        ]))
+        elements.append(logo_row)
+        elements.append(Spacer(1, 2))
+
+    elements.extend([
+        Paragraph(tpl.header_title, center_bold),
+        Paragraph(tpl.header_subtitle, center_sub),
+        Paragraph(tpl.certificate_title, center_bold),
+        Spacer(1, 8),
+    ])
+
+    header_meta = Table(
+        [[
+            Paragraph(f"Serial No.: {serial_no}", normal_sm),
+            Paragraph(f"Date: {certificate_date.strftime('%d-%m-%Y')}", normal_sm),
+        ]],
+        colWidths=[125 * mm, 55 * mm],
+    )
+    header_meta.setStyle(TableStyle([
+        ('ALIGN', (1, 0), (1, 0), 'RIGHT'),
+        ('LEFTPADDING', (0, 0), (-1, -1), 0),
+        ('RIGHTPADDING', (0, 0), (-1, -1), 0),
+    ]))
+    elements.append(header_meta)
+    elements.append(Spacer(1, 2))
+
+    has_tin = bool((vendor.tax_id or '').strip())
+    period_str = f"{period_from.strftime('%d %b %Y')}- {period_to.strftime('%d %b %Y')}"
+
+    payee_rows = [
+        ['01', 'Name of the payee', vendor.vendor_name],
+        ['02', 'Address of the payee', vendor.address or '-'],
+        ['03', 'Whether payer has TIN', _tin_checkbox_widget(has_tin)],
+        ['04', '12 digit TIN (if answer of 03 is Yes)', vendor.tax_id or '-'],
+        ['05', 'Paid for a Period [ From (date) - to (date)]', period_str],
+    ]
+    payee_table = Table(payee_rows, colWidths=[12 * mm, 76 * mm, 92 * mm])
+    payee_table.setStyle(TableStyle([
+        ('FONTNAME', (0, 0), (-1, -1), 'Helvetica'),
+        ('FONTSIZE', (0, 0), (-1, -1), 8.5),
+        ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
+        ('ALIGN', (2, 0), (2, -1), 'CENTER'),
+        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+        ('TOPPADDING', (0, 0), (-1, -1), 4),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
+    ]))
+    elements.append(payee_table)
+    elements.append(Spacer(1, 10))
+
+    elements.append(Paragraph('06. Details of payment and the deduction of tax (Attach Table as Required)', normal_sm))
+    elements.append(Spacer(1, 3))
+
+    sec6_rows = [[
+        'SL No.', 'Date of payment', 'Details of Payment', 'Section',
+        'Amount Paid (Tk.)', 'Amount of tax\ndeducted (Tk.)', 'Remarks',
+    ]]
+    sec6_styles = [
+        ('FONTNAME', (0, 0), (-1, -1), 'Helvetica'),
+        ('FONTSIZE', (0, 0), (-1, -1), 8),
+        ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
+        ('ALIGN', (0, 0), (-1, 0), 'CENTER'),
+        ('ALIGN', (0, 1), (0, -1), 'CENTER'),
+        ('ALIGN', (4, 1), (5, -1), 'RIGHT'),
+        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+        ('TOPPADDING', (0, 0), (-1, -1), 4),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
+    ]
+
+    if tx_list:
+        for idx, tx in enumerate(tx_list, start=1):
+            p_date = tx.payment_date.strftime('%d-%m-%Y') if tx.payment_date else '-'
+            pct = f"Tax deducted @ {tx.tax_percentage}%" if tx.tax_percentage is not None else (tx.remarks or '-')
+            sec6_rows.append([
+                str(idx),
+                p_date,
+                tx.items or 'Services',
+                section_code,
+                _fmt_tk(tx.total_bill_amount),
+                _fmt_tk(tx.tax_amount),
+                pct,
+            ])
+        if len(tx_list) > 1:
+            dates = {tx.payment_date for tx in tx_list}
+            items_set = {tx.items for tx in tx_list}
+            if len(dates) == 1 and len(items_set) == 1:
+                last_r = len(tx_list)
+                for col_i in (0, 1, 2, 3, 6):
+                    sec6_styles.append(('SPAN', (col_i, 1), (col_i, last_r)))
+    else:
+        sec6_rows.append(['1', '-', 'No transactions in period', section_code, '0', '0', '-'])
+
+    sec6_table = Table(sec6_rows, colWidths=[12 * mm, 24 * mm, 40 * mm, 20 * mm, 27 * mm, 27 * mm, 30 * mm])
+    sec6_table.setStyle(TableStyle(sec6_styles))
+    elements.append(sec6_table)
+    elements.append(Spacer(1, 10))
+
+    elements.append(Paragraph('07. Payment of tax deducted at source to Government Treasury (Attach table as Applicable)', normal_sm))
+    elements.append(Spacer(1, 3))
+
+    sec7_rows = [[
+        'SL No.', 'Challan Number', 'Date of Challan', 'Name of the\nBank',
+        'Amount mentioned\nin Challan (Tk.)', 'Amount related to this\ncertificate (Tk.)', 'Remarks',
+    ]]
+    row_count = len(tx_list) if tx_list else 1
+    if tx_list:
+        for idx, tx in enumerate(tx_list, start=1):
+            sec7_rows.append([
+                '1' if idx == 1 else '',
+                challan.challan_number if (idx == 1 and challan) else '',
+                challan.challan_date.strftime('%d-%m-%Y') if (idx == 1 and challan) else '',
+                challan.bank_name if (idx == 1 and challan) else '',
+                _fmt_tk(challan.challan_amount) if (idx == 1 and challan) else '',
+                _fmt_tk(tx.tax_amount),
+                (challan.remarks if challan else 'Deposited Duly') if idx == 1 else '',
+            ])
+    else:
+        sec7_rows.append([
+            '1',
+            challan.challan_number if challan else '-',
+            challan.challan_date.strftime('%d-%m-%Y') if challan else '-',
+            challan.bank_name if challan else '-',
+            _fmt_tk(challan.challan_amount) if challan else '0',
+            _fmt_tk(total_tax_deducted),
+            challan.remarks if challan else 'Deposited Duly',
+        ])
+
+    sec7_rows.append(['', '', '', '', 'Total', _fmt_tk(total_tax_deducted), ''])
+    sec7_rows.append([f"In words: {amount_in_words or amount_to_words(total_tax_deducted)}", '', '', '', '', '', ''])
+
+    sec7_styles = [
+        ('FONTNAME', (0, 0), (-1, -3), 'Helvetica'),
+        ('FONTNAME', (0, -2), (-1, -1), 'Helvetica-Bold'),
+        ('FONTSIZE', (0, 0), (-1, -1), 8),
+        ('GRID', (0, 0), (-1, -1), 0.5, colors.black),
+        ('ALIGN', (0, 0), (-1, 0), 'CENTER'),
+        ('ALIGN', (0, 1), (0, row_count), 'CENTER'),
+        ('ALIGN', (4, 1), (5, row_count + 1), 'RIGHT'),
+        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+        ('SPAN', (0, -1), (-1, -1)),
+        ('SPAN', (0, -2), (4, -2)),
+        ('TOPPADDING', (0, 0), (-1, -1), 4),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
+    ]
+    if row_count > 1:
+        for col_i in (0, 1, 2, 3, 4, 6):
+            sec7_styles.append(('SPAN', (col_i, 1), (col_i, row_count)))
+
+    sec7_table = Table(sec7_rows, colWidths=[12 * mm, 30 * mm, 22 * mm, 22 * mm, 30 * mm, 34 * mm, 30 * mm])
+    sec7_table.setStyle(TableStyle(sec7_styles))
+    elements.append(sec7_table)
+    elements.append(Spacer(1, 8))
+
+    elements.append(
+        Paragraph(
+            tpl.footer_note,
+            normal_sm,
+        )
+    )
+    elements.append(Spacer(1, 4))
+    elements.append(Paragraph(tpl.certification_text, normal_sm))
+    elements.append(Spacer(1, 4))
+
+    sig_img = _safe_image(tpl.signature_seal_image, 42 * mm, 22 * mm)
+
+    footer_rows = [
+        [Paragraph('Name of the person issuing the certificate', normal_sm), Paragraph('Signature & seal', normal_sm)],
+        [Paragraph(signatory_name or tpl.signatory_name, normal_sm), sig_img],
+        [Paragraph(f"Designation: {signatory_designation or tpl.signatory_designation}", normal_sm), ''],
+        [Paragraph(f"Withholder Identification Number: {withholder_id or tpl.withholder_id or org.tax_id or '-'}", normal_sm), ''],
+        [Paragraph(f"Phone & E-mail: {signatory_contact or tpl.signatory_contact or org.phone or '-'}", normal_sm), ''],
+    ]
+    footer_table = Table(footer_rows, colWidths=[96 * mm, 84 * mm])
+    footer_table.setStyle(TableStyle([
+        ('GRID', (0, 0), (0, -1), 0.5, colors.black),
+        ('SPAN', (1, 1), (1, 4)),
+        ('ALIGN', (1, 1), (1, 4), 'CENTER'),
+        ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+        ('VALIGN', (1, 1), (1, 4), 'MIDDLE'),
+        ('TOPPADDING', (0, 0), (-1, -1), 3),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 3),
+    ]))
+    elements.append(footer_table)
+
+    doc.build(elements)
+    pdf_bytes = buffer.getvalue()
+    buffer.close()
+    return pdf_bytes
+
+
+def generate_s3_tds_pdf(cert: S3TDSCertificate) -> bytes:
+    summary = get_vendor_tds_summary(cert.vendor, cert.period_type, cert.reporting_year, cert.period_value)
+    return render_schedule3_pdf(
+        serial_no=cert.serial_no,
+        certificate_date=cert.certificate_date,
+        vendor=cert.vendor,
+        period_from=cert.period_from,
+        period_to=cert.period_to,
+        section_code=cert.section_code,
+        tx_list=list(summary['transactions']),
+        total_tax_deducted=cert.total_tax_deducted,
+        amount_in_words=cert.amount_in_words,
+        challan=cert.challan,
+        signatory_name=cert.signatory_name,
+        signatory_designation=cert.signatory_designation,
+        withholder_id=cert.withholder_id,
+        signatory_contact=cert.signatory_contact,
+        template=cert.template,
+    )
