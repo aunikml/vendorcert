@@ -32,6 +32,7 @@ import {
   VisibilityOutlined,
   CloudUploadOutlined,
   InsertDriveFileOutlined,
+  TableChartOutlined,
 } from '@mui/icons-material';
 import apiClient, { extractApiError } from '../api/client';
 import { useAuth } from '../context/AuthContext';
@@ -41,6 +42,7 @@ import StatusChip from '../components/StatusChip';
 import ConfirmDialog from '../components/ConfirmDialog';
 import EmptyState from '../components/EmptyState';
 import CreateCertificateDialog from '../components/CreateCertificateDialog';
+import ExcelImportDialog from '../components/ExcelImportDialog';
 import { formatBytes, MONTH_NAMES } from '../utils/format';
 
 const EMPTY_FORM = {
@@ -83,6 +85,7 @@ export default function VendorDirectoryPage() {
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadError, setUploadError] = useState('');
   const [validationErrors, setValidationErrors] = useState([]);
+  const [excelOpen, setExcelOpen] = useState(false);
   const fileInputRef = useRef(null);
 
   const navigate = useNavigate();
@@ -222,6 +225,13 @@ export default function VendorDirectoryPage() {
         actions={
           hasPermission('vendors.add_vendor') && (
             <>
+              <Button
+                variant="outlined"
+                startIcon={<TableChartOutlined />}
+                onClick={() => setExcelOpen(true)}
+              >
+                Upload Excel (.xlsx)
+              </Button>
               <Button
                 variant="outlined"
                 startIcon={<CloudUploadOutlined />}
@@ -621,6 +631,12 @@ export default function VendorDirectoryPage() {
           </Button>
         </DialogActions>
       </Dialog>
+
+      <ExcelImportDialog
+        open={excelOpen}
+        onClose={() => setExcelOpen(false)}
+        onImported={fetchVendors}
+      />
     </Box>
   );
 }

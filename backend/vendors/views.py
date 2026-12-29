@@ -1,4 +1,7 @@
+import json
 from decimal import Decimal
+import openpyxl
+from django.core.files.base import ContentFile
 from django.db.models import Q, Sum, ProtectedError
 from django.utils import timezone
 from rest_framework import viewsets, filters, status
@@ -15,6 +18,7 @@ from imports.models import CertificateBatch
 from imports.serializers import BatchValidationErrorSerializer
 from imports.services import validate_batch_csv, process_batch_csv
 from organizations.models import Organization
+from .excel_services import inspect_xlsx_workbook, sheet_to_csv_bytes
 from .models import Vendor
 from .serializers import VendorSerializer
 
@@ -33,6 +37,8 @@ class VendorViewSet(viewsets.ModelViewSet):
         'destroy': 'vendors.delete_vendor',
         'transactions': 'aggregation.view_vendortransaction',
         'upload_csv': 'vendors.add_vendor',
+        'inspect_xlsx': 'vendors.add_vendor',
+        'import_xlsx': 'vendors.add_vendor',
     }
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
     filterset_fields = ['status']
@@ -211,3 +217,132 @@ class VendorViewSet(viewsets.ModelViewSet):
             },
             status=status.HTTP_201_CREATED,
         )
+
+    @action(detail=False, methods=['post'], url_path='inspect-xlsx', parser_classes=[MultiPartParser, FormParser])
+    def inspect_xlsx(self, request):
+        uploaded_file = request.FILES.get('file')
+        if not uploaded_file:
+            return Response({'detail': 'No Excel (.xlsx) file provided.'}, status=status.HTTP_400_BAD_REQUEST)
+        if not uploaded_file.name.lower().endswith('.xlsx'):
+            return Response({'detail': 'Only .xlsx files are accepted.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        org = Organization.get_settings()
+        max_bytes = org.max_upload_size_mb * 1024 * 1024
+        if uploaded_file.size > max_bytes:
+            return Response(
+                {'detail': f'File exceeds maximum allowed size of {org.max_upload_size_mb} MB.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            sheets = inspect_xlsx_workbook(uploaded_file, fallback_year=timezone.now().year)
+        except Exception as exc:
+            return Response({'detail': f'Could not read Excel workbook: {exc}'}, status=status.HTTP_400_BAD_REQUEST)
+
+        return Response({
+            'filename': uploaded_file.name,
+            'file_size': uploaded_file.size,
+            'sheets': sheets,
+        })
+
+    @action(detail=False, methods=['post'], url_path='import-xlsx', parser_classes=[MultiPartParser, FormParser])
+    def import_xlsx(self, request):
+        uploaded_file = request.FILES.get('file')
+        if not uploaded_file:
+            return Response({'detail': 'No Excel (.xlsx) file provided.'}, status=status.HTTP_400_BAD_REQUEST)
+        if not uploaded_file.name.lower().endswith('.xlsx'):
+            return Response({'detail': 'Only .xlsx files are accepted.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        raw_mappings = request.data.get('mappings')
+        if not raw_mappings:
+            return Response({'detail': 'Sheet mappings are required.'}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            mappings = json.loads(raw_mappings) if isinstance(raw_mappings, str) else raw_mappings
+        except (TypeError, ValueError):
+            return Response({'detail': 'Invalid JSON in mappings.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        selected_mappings = [m for m in mappings if m.get('selected', True)]
+        if not selected_mappings:
+            return Response({'detail': 'Select at least one sheet to import.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        uploaded_file.seek(0)
+        try:
+            wb = openpyxl.load_workbook(uploaded_file, data_only=True, read_only=True)
+        except Exception as exc:
+            return Response({'detail': f'Could not read Excel workbook: {exc}'}, status=status.HTTP_400_BAD_REQUEST)
+
+        results = []
+        total_tx = 0
+        total_vendors_sum = 0
+        try:
+            for item in selected_mappings:
+                sheet_name = item.get('sheet_name')
+                if sheet_name not in wb.sheetnames:
+                    results.append({
+                        'sheet_name': sheet_name,
+                        'status': 'failed',
+                        'error': 'Sheet not found in workbook.',
+                    })
+                    continue
+
+                try:
+                    r_month = int(item.get('reporting_month'))
+                    r_year = int(item.get('reporting_year'))
+                    if not (1 <= r_month <= 12):
+                        raise ValueError('Month must be 1-12.')
+                except (TypeError, ValueError) as exc:
+                    results.append({
+                        'sheet_name': sheet_name,
+                        'status': 'failed',
+                        'error': f'Invalid month/year mapping: {exc}',
+                    })
+                    continue
+
+                csv_bytes = sheet_to_csv_bytes(wb[sheet_name])
+                now = timezone.now()
+                safe_sheet = ''.join(c if c.isalnum() else '_' for c in sheet_name)[:30]
+                batch = CertificateBatch.objects.create(
+                    batch_reference=f"XLSX-{r_year}-{r_month:02d}-{now.strftime('%H%M%S-%f')}",
+                    reporting_month=r_month,
+                    reporting_year=r_year,
+                    financial_year=f"{r_year}-{r_year + 1}",
+                    original_filename=f"{uploaded_file.name}::{sheet_name}",
+                    file_size=len(csv_bytes),
+                    uploaded_by=request.user,
+                    status=CertificateBatch.STATUS_UPLOADED,
+                )
+                batch.original_file.save(f"{safe_sheet}.csv", ContentFile(csv_bytes), save=True)
+
+                validation = validate_batch_csv(batch, user=request.user, request=request)
+                if not validation.get('is_valid'):
+                    errs = BatchValidationErrorSerializer(batch.validation_errors.all()[:10], many=True).data
+                    results.append({
+                        'sheet_name': sheet_name,
+                        'reporting_month': r_month,
+                        'reporting_year': r_year,
+                        'status': 'failed',
+                        'error': 'Validation failed.',
+                        'validation_errors': errs,
+                    })
+                    continue
+
+                proc = process_batch_csv(batch, user=request.user, request=request)
+                total_tx += proc['total_transactions']
+                total_vendors_sum += proc['total_vendors']
+                results.append({
+                    'sheet_name': sheet_name,
+                    'reporting_month': r_month,
+                    'reporting_year': r_year,
+                    'status': 'imported',
+                    'total_transactions': proc['total_transactions'],
+                    'total_vendors': proc['total_vendors'],
+                })
+        finally:
+            wb.close()
+
+        return Response({
+            'detail': 'Excel import completed.',
+            'total_transactions': total_tx,
+            'total_vendors_processed': total_vendors_sum,
+            'results': results,
+        }, status=status.HTTP_201_CREATED)

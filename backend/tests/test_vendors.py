@@ -62,3 +62,40 @@ def test_vendor_crud_and_transactions_endpoint():
     assert up_resp.data['total_transactions'] == 1
     assert up_resp.data['total_vendors'] == 1
     assert Vendor.objects.filter(vendor_name='Direct Upload Vendor').exists()
+
+    # Multi-sheet .xlsx inspect & mapped import
+    import io
+    import json
+    import openpyxl
+    wb = openpyxl.Workbook()
+    ws1 = wb.active
+    ws1.title = 'Aug 2025'
+    ws1.append(['', 'BRAC IED'])
+    ws1.append(['', 'Items', 'Total Bill Amount', 'Toll/Amount of VDS TDS not Applicable', 'Net Bill without Toll', 'Description', 'VAT % rate', 'VAT', 'Tax % Rate', 'TAX', 'Net Amount', 'Prev. VDS amount need to deduct', 'Other Adjusting', 'Net Payment', 'Budget Code', 'Remakrs', 'Payment Date'])
+    ws1.append(['', 'Excel Vendor A', '15,000', '0', '15,000', 'Supply Aug', '10', '1,500', '5%', '750', '12,750', '0', '0', '12,750', 'BC-1', '', '6-Aug-25'])
+    ws2 = wb.create_sheet('Summary')
+    ws2.append(['Total', '15,000'])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    xlsx_file = SimpleUploadedFile('past_records.xlsx', buf.read(), content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+
+    insp = client.post('/api/vendors/inspect-xlsx/', {'file': xlsx_file}, format='multipart')
+    assert insp.status_code == 200
+    assert len(insp.data['sheets']) == 2
+    assert insp.data['sheets'][0]['guessed_month'] == 8
+    assert insp.data['sheets'][0]['guessed_year'] == 2025
+    assert insp.data['sheets'][1]['selected'] is False
+
+    xlsx_file.seek(0)
+    imp = client.post('/api/vendors/import-xlsx/', {
+        'file': xlsx_file,
+        'mappings': json.dumps([
+            {'sheet_name': 'Aug 2025', 'reporting_month': 8, 'reporting_year': 2025, 'selected': True},
+            {'sheet_name': 'Summary', 'reporting_month': 1, 'reporting_year': 2025, 'selected': False},
+        ]),
+    }, format='multipart')
+    assert imp.status_code == 201
+    assert imp.data['total_transactions'] == 1
+    assert Vendor.objects.filter(vendor_name='Excel Vendor A').exists()
