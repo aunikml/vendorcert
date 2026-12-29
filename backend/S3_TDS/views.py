@@ -140,6 +140,7 @@ class S3TDSCertificateViewSet(viewsets.ModelViewSet):
         'partial_update': 'S3_TDS.change_s3tdscertificate',
         'destroy': 'S3_TDS.delete_s3tdscertificate',
         'preview': 'S3_TDS.view_s3tdscertificate',
+        'preview_pdf': 'S3_TDS.view_s3tdscertificate',
         'download': 'S3_TDS.view_s3tdscertificate',
     }
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
@@ -215,6 +216,47 @@ class S3TDSCertificateViewSet(viewsets.ModelViewSet):
             'total_tax_deducted': f"{summary['total_tax_deducted']:.2f}",
             'amount_in_words': summary['amount_in_words'],
         })
+
+    @action(detail=False, methods=['get'], url_path='preview-pdf')
+    def preview_pdf(self, request):
+        vendor_id = request.query_params.get('vendor')
+        period_type = request.query_params.get('period_type', S3TDSCertificate.PERIOD_MONTHLY)
+        section_code = request.query_params.get('section_code') or Schedule3Template.get_active().default_section_code
+        challan_id = request.query_params.get('challan')
+        try:
+            reporting_year = int(request.query_params.get('reporting_year', 2026))
+            period_value = int(request.query_params.get('period_value', 1))
+        except ValueError:
+            return Response({'detail': 'Invalid reporting_year or period_value.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        if not vendor_id:
+            return Response({'detail': 'vendor query parameter is required.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        vendor = get_object_or_404(Vendor, pk=vendor_id)
+        challan = TreasuryChallan.objects.filter(pk=challan_id).first() if challan_id else None
+        tpl = Schedule3Template.get_active()
+        summary = get_vendor_tds_summary(vendor, period_type, reporting_year, period_value)
+
+        pdf_bytes = render_schedule3_pdf(
+            serial_no=f"{tpl.serial_prefix}/{reporting_year}{period_value:02d}-PREVIEW",
+            certificate_date=date.today(),
+            vendor=vendor,
+            period_from=summary['period_from'],
+            period_to=summary['period_to'],
+            section_code=section_code,
+            tx_list=list(summary['transactions']),
+            total_tax_deducted=summary['total_tax_deducted'],
+            amount_in_words=summary['amount_in_words'],
+            challan=challan,
+            signatory_name=tpl.signatory_name,
+            signatory_designation=tpl.signatory_designation,
+            withholder_id=tpl.withholder_id,
+            signatory_contact=tpl.signatory_contact,
+            template=tpl,
+        )
+        response = HttpResponse(pdf_bytes, content_type='application/pdf')
+        response['Content-Disposition'] = 'inline; filename="schedule3_preview.pdf"'
+        return response
 
     @action(detail=True, methods=['get'])
     def download(self, request, pk=None):

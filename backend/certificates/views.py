@@ -1,5 +1,7 @@
+from datetime import date
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from rest_framework import viewsets, filters, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -8,6 +10,8 @@ from django_filters.rest_framework import DjangoFilterBackend
 from accounts.permissions import HasDjangoPermission
 from audit.services import log_audit_event
 from vendors.models import Vendor
+from S3_TDS.models import Schedule3Template, TreasuryChallan
+from S3_TDS.services import get_vendor_tds_summary, render_schedule3_pdf, amount_to_words
 from .models import IssuedCertificate
 from .serializers import IssuedCertificateSerializer
 from .services import generate_certificate_pdf, calculate_vendor_period_totals
@@ -26,6 +30,7 @@ class IssuedCertificateViewSet(viewsets.ModelViewSet):
         'destroy': 'certificates.delete_issuedcertificate',
         'download': 'certificates.view_issuedcertificate',
         'preview': 'certificates.view_issuedcertificate',
+        'preview_pdf': 'certificates.view_issuedcertificate',
     }
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
     filterset_fields = ['vendor', 'period_type', 'reporting_year', 'status']
@@ -99,6 +104,41 @@ class IssuedCertificateViewSet(viewsets.ModelViewSet):
             'total_net_amount': f"{totals['total_net_amount']:.2f}",
             'total_net_payment_by_bank': f"{totals['total_net_payment_by_bank']:.2f}",
         })
+
+    @action(detail=False, methods=['get'], url_path='preview-pdf')
+    def preview_pdf(self, request):
+        vendor_id = request.query_params.get('vendor')
+        period_type = request.query_params.get('period_type', IssuedCertificate.PERIOD_MONTHLY)
+        try:
+            reporting_year = int(request.query_params.get('reporting_year', 2026))
+            period_value = int(request.query_params.get('period_value', 1))
+        except ValueError:
+            return Response({'detail': 'Invalid reporting_year or period_value.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        if not vendor_id:
+            return Response({'detail': 'vendor query parameter is required.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        vendor = get_object_or_404(Vendor, pk=vendor_id)
+        summary = get_vendor_tds_summary(vendor, period_type, reporting_year, period_value)
+        tpl = Schedule3Template.get_active()
+        challan = TreasuryChallan.objects.order_by('-challan_date', '-id').first()
+        pdf_bytes = render_schedule3_pdf(
+            serial_no=f"CERT-{reporting_year}-{period_value:02d}-PREVIEW",
+            certificate_date=timezone.localdate(),
+            vendor=vendor,
+            period_from=summary['period_from'],
+            period_to=summary['period_to'],
+            section_code=tpl.default_section_code,
+            tx_list=list(summary['transactions']),
+            total_tax_deducted=summary['total_tax_deducted'],
+            amount_in_words=amount_to_words(summary['total_tax_deducted']),
+            challan=challan,
+            signatory_name=request.user.full_name or tpl.signatory_name,
+            template=tpl,
+        )
+        response = HttpResponse(pdf_bytes, content_type='application/pdf')
+        response['Content-Disposition'] = 'inline; filename="certificate_preview.pdf"'
+        return response
 
     @action(detail=True, methods=['get'])
     def download(self, request, pk=None):

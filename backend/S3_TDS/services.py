@@ -1,4 +1,5 @@
 import calendar
+import html
 import io
 from datetime import date
 from decimal import Decimal
@@ -176,19 +177,22 @@ def render_schedule3_pdf(
 
     elements = []
 
-    left_img = _safe_image(tpl.left_logo or org.logo, 38 * mm, 14 * mm)
-    right_img = _safe_image(tpl.right_logo, 28 * mm, 16 * mm)
-    if left_img or right_img:
-        logo_row = Table([[left_img, '', right_img]], colWidths=[45 * mm, 95 * mm, 40 * mm])
-        logo_row.setStyle(TableStyle([
-            ('ALIGN', (0, 0), (0, 0), 'LEFT'),
-            ('ALIGN', (2, 0), (2, 0), 'RIGHT'),
-            ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
-            ('LEFTPADDING', (0, 0), (-1, -1), 0),
-            ('RIGHTPADDING', (0, 0), (-1, -1), 0),
-        ]))
-        elements.append(logo_row)
-        elements.append(Spacer(1, 2))
+    if not tpl.use_custom_logo_positions:
+        left_img = _safe_image(tpl.left_logo or org.logo, tpl.left_logo_width_mm * mm, tpl.left_logo_height_mm * mm)
+        right_img = _safe_image(tpl.right_logo, tpl.right_logo_width_mm * mm, tpl.right_logo_height_mm * mm)
+        if left_img or right_img:
+            logo_row = Table([[left_img, '', right_img]], colWidths=[45 * mm, 95 * mm, 40 * mm])
+            logo_row.setStyle(TableStyle([
+                ('ALIGN', (0, 0), (0, 0), 'LEFT'),
+                ('ALIGN', (2, 0), (2, 0), 'RIGHT'),
+                ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+                ('LEFTPADDING', (0, 0), (-1, -1), 0),
+                ('RIGHTPADDING', (0, 0), (-1, -1), 0),
+            ]))
+            elements.append(logo_row)
+            elements.append(Spacer(1, 2))
+    else:
+        elements.append(Spacer(1, 14))
 
     elements.extend([
         Paragraph(tpl.header_title, center_bold),
@@ -255,17 +259,23 @@ def render_schedule3_pdf(
     ]
 
     if tx_list:
+        cell_sm = ParagraphStyle('CellSm', parent=styles['Normal'], fontName='Helvetica', fontSize=7.8, leading=9.5)
+        cell_sm_c = ParagraphStyle('CellSmC', parent=cell_sm, alignment=1)
         for idx, tx in enumerate(tx_list, start=1):
             p_date = tx.payment_date.strftime('%d-%m-%Y') if tx.payment_date else '-'
-            pct = f"Tax deducted @ {tx.tax_percentage}%" if tx.tax_percentage is not None else (tx.remarks or '-')
+            if tx.tax_percentage is not None:
+                pct_str = f"{tx.tax_percentage:g}%"
+                pct = f"Tax deducted @ {pct_str}"
+            else:
+                pct = tx.remarks or '-'
             sec6_rows.append([
                 str(idx),
                 p_date,
-                tx.items or 'Services',
-                section_code,
+                Paragraph(html.escape(tx.items or 'Services'), cell_sm),
+                Paragraph(html.escape(section_code), cell_sm_c),
                 _fmt_tk(tx.total_bill_amount),
                 _fmt_tk(tx.tax_amount),
-                pct,
+                Paragraph(html.escape(pct), cell_sm),
             ])
         if len(tx_list) > 1:
             dates = {tx.payment_date for tx in tx_list}
@@ -277,7 +287,7 @@ def render_schedule3_pdf(
     else:
         sec6_rows.append(['1', '-', 'No transactions in period', section_code, '0', '0', '-'])
 
-    sec6_table = Table(sec6_rows, colWidths=[12 * mm, 24 * mm, 40 * mm, 20 * mm, 27 * mm, 27 * mm, 30 * mm])
+    sec6_table = Table(sec6_rows, colWidths=[10 * mm, 21 * mm, 52 * mm, 17 * mm, 24 * mm, 24 * mm, 32 * mm])
     sec6_table.setStyle(TableStyle(sec6_styles))
     elements.append(sec6_table)
     elements.append(Spacer(1, 10))
@@ -312,7 +322,7 @@ def render_schedule3_pdf(
             challan.remarks if challan else 'Deposited Duly',
         ])
 
-    sec7_rows.append(['', '', '', '', 'Total', _fmt_tk(total_tax_deducted), ''])
+    sec7_rows.append(['Total', '', '', '', '', _fmt_tk(total_tax_deducted), ''])
     sec7_rows.append([f"In words: {amount_in_words or amount_to_words(total_tax_deducted)}", '', '', '', '', '', ''])
 
     sec7_styles = [
@@ -323,6 +333,7 @@ def render_schedule3_pdf(
         ('ALIGN', (0, 0), (-1, 0), 'CENTER'),
         ('ALIGN', (0, 1), (0, row_count), 'CENTER'),
         ('ALIGN', (4, 1), (5, row_count + 1), 'RIGHT'),
+        ('ALIGN', (0, -2), (4, -2), 'RIGHT'),
         ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
         ('SPAN', (0, -1), (-1, -1)),
         ('SPAN', (0, -2), (4, -2)),
@@ -348,7 +359,9 @@ def render_schedule3_pdf(
     elements.append(Paragraph(tpl.certification_text, normal_sm))
     elements.append(Spacer(1, 4))
 
-    sig_img = _safe_image(tpl.signature_seal_image, 42 * mm, 22 * mm)
+    sig_img = '' if tpl.use_custom_logo_positions else _safe_image(
+        tpl.signature_seal_image, tpl.signature_width_mm * mm, tpl.signature_height_mm * mm
+    )
 
     footer_rows = [
         [Paragraph('Name of the person issuing the certificate', normal_sm), Paragraph('Signature & seal', normal_sm)],
@@ -369,7 +382,31 @@ def render_schedule3_pdf(
     ]))
     elements.append(footer_table)
 
-    doc.build(elements)
+    def _draw_custom_positions(canvas, _doc):
+        if not tpl.use_custom_logo_positions:
+            return
+        page_w, page_h = A4
+        items = [
+            (tpl.left_logo or org.logo, tpl.left_logo_x_mm, tpl.left_logo_y_mm, tpl.left_logo_width_mm, tpl.left_logo_height_mm),
+            (tpl.right_logo, tpl.right_logo_x_mm, tpl.right_logo_y_mm, tpl.right_logo_width_mm, tpl.right_logo_height_mm),
+            (tpl.signature_seal_image, tpl.signature_x_mm, tpl.signature_y_mm, tpl.signature_width_mm, tpl.signature_height_mm),
+        ]
+        for img_field, x_mm, y_mm, w_mm, h_mm in items:
+            if img_field and getattr(img_field, 'path', None):
+                try:
+                    canvas.drawImage(
+                        img_field.path,
+                        x_mm * mm,
+                        page_h - (y_mm + h_mm) * mm,
+                        width=w_mm * mm,
+                        height=h_mm * mm,
+                        preserveAspectRatio=True,
+                        mask='auto',
+                    )
+                except Exception:
+                    pass
+
+    doc.build(elements, onFirstPage=_draw_custom_positions)
     pdf_bytes = buffer.getvalue()
     buffer.close()
     return pdf_bytes

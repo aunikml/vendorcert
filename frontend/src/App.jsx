@@ -13,6 +13,8 @@ import VendorDirectoryPage from './pages/VendorDirectoryPage';
 import VendorDetailPage from './pages/VendorDetailPage';
 import CertificatesPage from './pages/CertificatesPage';
 import S3TdsCertificatesPage from './pages/S3TdsCertificatesPage';
+import VdsCertificatesPage from './pages/VdsCertificatesPage';
+import VdsTemplatePage from './pages/VdsTemplatePage';
 import Schedule3TemplatePage from './pages/Schedule3TemplatePage';
 import UserManagementPage from './pages/UserManagementPage';
 import RolePermissionPage from './pages/RolePermissionPage';
@@ -73,6 +75,22 @@ export default function App() {
                   element={
                     <ProtectedRoute permission="S3_TDS.view_s3tdscertificate">
                       <S3TdsCertificatesPage />
+                    </ProtectedRoute>
+                  }
+                />
+                <Route
+                  path="/vds-certificates"
+                  element={
+                    <ProtectedRoute permission="vds_certificate.view_vdscertificate">
+                      <VdsCertificatesPage />
+                    </ProtectedRoute>
+                  }
+                />
+                <Route
+                  path="/vds-certificates/template"
+                  element={
+                    <ProtectedRoute permission="vds_certificate.view_vdstemplate">
+                      <VdsTemplatePage />
                     </ProtectedRoute>
                   }
                 />

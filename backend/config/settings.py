@@ -36,6 +36,7 @@ INSTALLED_APPS = [
     'aggregation',
     'certificates',
     'S3_TDS',
+    'vds_certificate',
     'audit',
 ]
 

@@ -16,6 +16,7 @@ urlpatterns = [
     path('api/', include('aggregation.urls')),
     path('api/', include('certificates.urls')),
     path('api/s3-tds/', include('S3_TDS.urls')),
+    path('api/vds-certificates/', include('vds_certificate.urls')),
     path('api/', include('audit.urls')),
 ]
 

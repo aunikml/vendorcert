@@ -70,8 +70,11 @@ Tested for Ubuntu 22.04 / 24.04 LTS.
 ```bash
 sudo apt update && sudo apt upgrade -y
 sudo apt install -y git python3 python3-venv python3-dev build-essential \
-  libpq-dev postgresql postgresql-contrib nginx curl
+  libpq-dev postgresql postgresql-contrib nginx curl \
+  chromium-browser fonts-noto-core fonts-noto-extra
 ```
+
+> **Note:** `chromium-browser` (or `google-chrome` / `chromium`) and `fonts-noto-core` / `fonts-noto-extra` are required on Ubuntu for proper Bengali Unicode shaping when generating **VDS Certificates (Mushak 6.6)** PDFs.
 
 Install Node.js 22 LTS (for building the React frontend):
 ```bash

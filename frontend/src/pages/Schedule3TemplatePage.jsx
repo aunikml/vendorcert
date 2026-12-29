@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Box,
@@ -19,6 +19,10 @@ import apiClient, { extractApiError } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { useNotification } from '../context/NotificationContext';
 import PageHeader from '../components/PageHeader';
+
+const A4_WIDTH_MM = 210;
+const A4_HEIGHT_MM = 297;
+const PREVIEW_SCALE = 1.65; // px per mm -> 346.5px x 490px
 
 function ImageUploadBox({ label, currentUrl, selectedFile, onSelect, onClear, disabled }) {
   const previewSrc = selectedFile ? URL.createObjectURL(selectedFile) : currentUrl;
@@ -69,6 +73,118 @@ function ImageUploadBox({ label, currentUrl, selectedFile, onSelect, onClear, di
   );
 }
 
+function DraggableA4Canvas({ form, setForm, leftSrc, rightSrc, sigSrc, disabled }) {
+  const canvasRef = useRef(null);
+  const [dragging, setDragging] = useState(null);
+
+  const handlePointerDown = (key, e) => {
+    if (disabled || !form.use_custom_logo_positions) return;
+    e.preventDefault();
+    const rect = canvasRef.current.getBoundingClientRect();
+    const startX = (e.clientX - rect.left) / PREVIEW_SCALE;
+    const startY = (e.clientY - rect.top) / PREVIEW_SCALE;
+    setDragging({
+      key,
+      offsetX: startX - Number(form[`${key}_x_mm`] || 0),
+      offsetY: startY - Number(form[`${key}_y_mm`] || 0),
+    });
+  };
+
+  const handlePointerMove = (e) => {
+    if (!dragging || !canvasRef.current) return;
+    const rect = canvasRef.current.getBoundingClientRect();
+    const curX = (e.clientX - rect.left) / PREVIEW_SCALE;
+    const curY = (e.clientY - rect.top) / PREVIEW_SCALE;
+    const w = Number(form[`${dragging.key}_width_mm`] || 30);
+    const h = Number(form[`${dragging.key}_height_mm`] || 15);
+    const nextX = Math.max(0, Math.min(A4_WIDTH_MM - w, Math.round((curX - dragging.offsetX) * 2) / 2));
+    const nextY = Math.max(0, Math.min(A4_HEIGHT_MM - h, Math.round((curY - dragging.offsetY) * 2) / 2));
+    setForm((prev) => ({
+      ...prev,
+      [`${dragging.key}_x_mm`]: nextX,
+      [`${dragging.key}_y_mm`]: nextY,
+    }));
+  };
+
+  const handlePointerUp = () => setDragging(null);
+
+  const items = [
+    { key: 'left_logo', label: 'Left Logo', src: leftSrc, color: '#FF5100' },
+    { key: 'right_logo', label: 'Right Logo', src: rightSrc, color: '#455560' },
+    { key: 'signature', label: 'Signature & Seal', src: sigSrc, color: '#6D68AF' },
+  ];
+
+  return (
+    <Box>
+      <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1 }}>
+        A4 Page Preview (210mm × 297mm). Enable exact positioning and drag boxes or edit mm coordinates.
+      </Typography>
+      <Box
+        ref={canvasRef}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerLeave={handlePointerUp}
+        sx={{
+          position: 'relative',
+          width: A4_WIDTH_MM * PREVIEW_SCALE,
+          height: A4_HEIGHT_MM * PREVIEW_SCALE,
+          backgroundColor: '#FFFFFF',
+          border: '1px solid #CBD5E1',
+          boxShadow: '0 2px 8px rgba(0,0,0,0.06)',
+          mx: 'auto',
+          overflow: 'hidden',
+          userSelect: 'none',
+        }}
+      >
+        <Box sx={{ p: 2, textAlign: 'center', opacity: 0.35, pointerEvents: 'none', mt: 5 }}>
+          <Typography variant="caption" fontWeight={700} display="block">
+            {form.header_title}
+          </Typography>
+          <Typography variant="caption" display="block" sx={{ fontSize: '0.65rem' }}>
+            {form.certificate_title}
+          </Typography>
+          <Box sx={{ border: '1px solid #94A3B8', height: 220, mt: 3, borderRadius: 0.5 }} />
+        </Box>
+
+        {items.map((item) => {
+          const x = Number(form[`${item.key}_x_mm`] || 0) * PREVIEW_SCALE;
+          const y = Number(form[`${item.key}_y_mm`] || 0) * PREVIEW_SCALE;
+          const w = Number(form[`${item.key}_width_mm`] || 30) * PREVIEW_SCALE;
+          const h = Number(form[`${item.key}_height_mm`] || 15) * PREVIEW_SCALE;
+          return (
+            <Box
+              key={item.key}
+              onPointerDown={(e) => handlePointerDown(item.key, e)}
+              sx={{
+                position: 'absolute',
+                left: x,
+                top: y,
+                width: w,
+                height: h,
+                border: `1.5px dashed ${item.color}`,
+                backgroundColor: 'rgba(255,255,255,0.85)',
+                cursor: form.use_custom_logo_positions && !disabled ? 'grab' : 'default',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                overflow: 'hidden',
+              }}
+            >
+              {item.src ? (
+                <img src={item.src} alt={item.label} style={{ width: '100%', height: '100%', objectFit: 'contain', pointerEvents: 'none' }} />
+              ) : (
+                <Typography variant="caption" sx={{ fontSize: '0.6rem', color: item.color, fontWeight: 700 }}>
+                  {item.label}
+                </Typography>
+              )}
+            </Box>
+          );
+        })}
+      </Box>
+    </Box>
+  );
+}
+
 export default function Schedule3TemplatePage() {
   const [form, setForm] = useState(null);
   const [leftLogoFile, setLeftLogoFile] = useState(null);
@@ -96,7 +212,7 @@ export default function Schedule3TemplatePage() {
         setSigFile(null);
         setClearFlags({ left: false, right: false, sig: false });
       })
-      .catch((err) => setError(extractApiError(err, 'Failed to load Schedule 3 template.')))
+      .catch((err) => setError(extractApiError(err, 'Failed to load template.')))
       .finally(() => setLoading(false));
   };
 
@@ -110,21 +226,24 @@ export default function Schedule3TemplatePage() {
     setError('');
     try {
       const fd = new FormData();
-      fd.append('name', form.name || 'Default Schedule 3 Template');
-      fd.append('header_title', form.header_title || '');
-      fd.append('header_subtitle', form.header_subtitle || '');
-      fd.append('certificate_title', form.certificate_title || '');
-      fd.append('serial_prefix', form.serial_prefix || '');
-      fd.append('default_section_code', form.default_section_code || '');
-      fd.append('default_challan_bank', form.default_challan_bank || '');
-      fd.append('default_challan_remarks', form.default_challan_remarks || '');
-      fd.append('footer_note', form.footer_note || '');
-      fd.append('certification_text', form.certification_text || '');
-      fd.append('signatory_name', form.signatory_name || '');
-      fd.append('signatory_designation', form.signatory_designation || '');
-      fd.append('withholder_id', form.withholder_id || '');
-      fd.append('signatory_contact', form.signatory_contact || '');
+      const textFields = [
+        'name', 'header_title', 'header_subtitle', 'certificate_title',
+        'serial_prefix', 'default_section_code', 'default_challan_bank',
+        'default_challan_remarks', 'footer_note', 'certification_text',
+        'signatory_name', 'signatory_designation', 'withholder_id',
+        'signatory_contact', 'vds_withholder_name', 'vds_withholder_address',
+        'vds_withholder_bin',
+      ];
+      textFields.forEach((k) => fd.append(k, form[k] || ''));
       fd.append('show_bin_id', String(Boolean(form.show_bin_id)));
+      fd.append('use_custom_logo_positions', String(Boolean(form.use_custom_logo_positions)));
+
+      const numFields = [
+        'left_logo_x_mm', 'left_logo_y_mm', 'left_logo_width_mm', 'left_logo_height_mm',
+        'right_logo_x_mm', 'right_logo_y_mm', 'right_logo_width_mm', 'right_logo_height_mm',
+        'signature_x_mm', 'signature_y_mm', 'signature_width_mm', 'signature_height_mm',
+      ];
+      numFields.forEach((k) => fd.append(k, String(form[k] ?? 0)));
 
       if (leftLogoFile) fd.append('left_logo', leftLogoFile);
       if (rightLogoFile) fd.append('right_logo', rightLogoFile);
@@ -141,7 +260,7 @@ export default function Schedule3TemplatePage() {
       setRightLogoFile(null);
       setSigFile(null);
       setClearFlags({ left: false, right: false, sig: false });
-      notify('Schedule 3 template saved.', 'success');
+      notify('Certificate template & logo positions saved.', 'success');
     } catch (err) {
       setError(extractApiError(err, 'Failed to save template.'));
     } finally {
@@ -167,11 +286,15 @@ export default function Schedule3TemplatePage() {
     );
   }
 
+  const leftPreview = leftLogoFile ? URL.createObjectURL(leftLogoFile) : (clearFlags.left ? null : form?.left_logo);
+  const rightPreview = rightLogoFile ? URL.createObjectURL(rightLogoFile) : (clearFlags.right ? null : form?.right_logo);
+  const sigPreview = sigFile ? URL.createObjectURL(sigFile) : (clearFlags.sig ? null : form?.signature_seal_image);
+
   return (
     <Box>
       <PageHeader
-        title="Schedule 3 — Template Editor"
-        subtitle="Customize header logos, titles, signatory details, and signature & seal image"
+        title="Certificate Template & Logo Editor"
+        subtitle="Upload logos, set exact X/Y positions (in mm), and customize Schedule 3 & VDS defaults"
         actions={
           <>
             <Button variant="outlined" startIcon={<ArrowBackOutlined />} onClick={() => navigate('/s3-tds')}>
@@ -253,11 +376,75 @@ export default function Schedule3TemplatePage() {
               </Card>
             </Grid>
 
+            <Grid item xs={12}>
+              <Card>
+                <CardContent>
+                  <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', mb: 2 }}>
+                    <Typography variant="h6">Exact Logo & Signature Position (A4 mm)</Typography>
+                    <FormControlLabel
+                      control={
+                        <Switch
+                          disabled={!canEdit}
+                          checked={Boolean(form.use_custom_logo_positions)}
+                          onChange={(e) => setForm({ ...form, use_custom_logo_positions: e.target.checked })}
+                        />
+                      }
+                      label="Use Exact X / Y Positioning"
+                    />
+                  </Box>
+
+                  <Grid container spacing={3} alignItems="flex-start">
+                    <Grid item xs={12} md={7}>
+                      {[
+                        { key: 'left_logo', title: 'Left Logo Position (mm)' },
+                        { key: 'right_logo', title: 'Right Logo Position (mm)' },
+                        { key: 'signature', title: 'Signature & Seal Position (mm)' },
+                      ].map((grp) => (
+                        <Box key={grp.key} sx={{ mb: 2.5 }}>
+                          <Typography variant="subtitle2" sx={{ mb: 1 }}>
+                            {grp.title}
+                          </Typography>
+                          <Grid container spacing={1.5}>
+                            {['x_mm', 'y_mm', 'width_mm', 'height_mm'].map((axis) => (
+                              <Grid item xs={6} sm={3} key={axis}>
+                                <TextField
+                                  label={axis.replace('_mm', '').toUpperCase() + ' (mm)'}
+                                  type="number"
+                                  size="small"
+                                  fullWidth
+                                  disabled={!canEdit || !form.use_custom_logo_positions}
+                                  inputProps={{ step: '0.5', min: '0', max: '297' }}
+                                  value={form[`${grp.key}_${axis}`] ?? 0}
+                                  onChange={(e) =>
+                                    setForm({ ...form, [`${grp.key}_${axis}`]: parseFloat(e.target.value) || 0 })
+                                  }
+                                />
+                              </Grid>
+                            ))}
+                          </Grid>
+                        </Box>
+                      ))}
+                    </Grid>
+                    <Grid item xs={12} md={5}>
+                      <DraggableA4Canvas
+                        form={form}
+                        setForm={setForm}
+                        leftSrc={leftPreview}
+                        rightSrc={rightPreview}
+                        sigSrc={sigPreview}
+                        disabled={!canEdit}
+                      />
+                    </Grid>
+                  </Grid>
+                </CardContent>
+              </Card>
+            </Grid>
+
             <Grid item xs={12} md={6}>
               <Card sx={{ height: '100%' }}>
                 <CardContent>
                   <Typography variant="h6" sx={{ mb: 2 }}>
-                    Header & Defaults
+                    Schedule 3 Header & VDS Defaults
                   </Typography>
                   <TextField
                     label="Header Title"
@@ -304,37 +491,34 @@ export default function Schedule3TemplatePage() {
                         onChange={(e) => setForm({ ...form, default_section_code: e.target.value })}
                       />
                     </Grid>
-                    <Grid item xs={12} sm={6}>
-                      <TextField
-                        label="Default Challan Bank"
-                        fullWidth
-                        margin="normal"
-                        disabled={!canEdit}
-                        value={form.default_challan_bank || ''}
-                        onChange={(e) => setForm({ ...form, default_challan_bank: e.target.value })}
-                      />
-                    </Grid>
-                    <Grid item xs={12} sm={6}>
-                      <TextField
-                        label="Default Challan Remarks"
-                        fullWidth
-                        margin="normal"
-                        disabled={!canEdit}
-                        value={form.default_challan_remarks || ''}
-                        onChange={(e) => setForm({ ...form, default_challan_remarks: e.target.value })}
-                      />
-                    </Grid>
                   </Grid>
-                  <FormControlLabel
-                    sx={{ mt: 1 }}
-                    control={
-                      <Switch
-                        disabled={!canEdit}
-                        checked={Boolean(form.show_bin_id)}
-                        onChange={(e) => setForm({ ...form, show_bin_id: e.target.checked })}
-                      />
-                    }
-                    label="Show Vendor BIN ID on template"
+                  <Divider sx={{ my: 2 }} />
+                  <Typography variant="subtitle2" sx={{ mb: 1 }}>
+                    VDS (Mushak 6.6) Withholder Info
+                  </Typography>
+                  <TextField
+                    label="Withholder Name"
+                    fullWidth
+                    margin="normal"
+                    disabled={!canEdit}
+                    value={form.vds_withholder_name || ''}
+                    onChange={(e) => setForm({ ...form, vds_withholder_name: e.target.value })}
+                  />
+                  <TextField
+                    label="Withholder Address"
+                    fullWidth
+                    margin="normal"
+                    disabled={!canEdit}
+                    value={form.vds_withholder_address || ''}
+                    onChange={(e) => setForm({ ...form, vds_withholder_address: e.target.value })}
+                  />
+                  <TextField
+                    label="Withholder BIN"
+                    fullWidth
+                    margin="normal"
+                    disabled={!canEdit}
+                    value={form.vds_withholder_bin || ''}
+                    onChange={(e) => setForm({ ...form, vds_withholder_bin: e.target.value })}
                   />
                 </CardContent>
               </Card>

@@ -21,6 +21,8 @@ ROLE_DEFINITIONS = {
             'S3_TDS.view_s3tdscertificate', 'S3_TDS.add_s3tdscertificate', 'S3_TDS.change_s3tdscertificate',
             'S3_TDS.view_treasurychallan', 'S3_TDS.add_treasurychallan',
             'S3_TDS.view_schedule3template', 'S3_TDS.change_schedule3template',
+            'vds_certificate.view_vdscertificate', 'vds_certificate.add_vdscertificate', 'vds_certificate.change_vdscertificate',
+            'vds_certificate.view_vdstemplate', 'vds_certificate.change_vdstemplate',
             'organizations.view_organization', 'organizations.view_department',
             'audit.view_auditlog',
         ],
@@ -36,6 +38,7 @@ ROLE_DEFINITIONS = {
             'certificates.view_issuedcertificate', 'certificates.add_issuedcertificate',
             'S3_TDS.view_s3tdscertificate', 'S3_TDS.add_s3tdscertificate',
             'S3_TDS.view_treasurychallan', 'S3_TDS.add_treasurychallan',
+            'vds_certificate.view_vdscertificate', 'vds_certificate.add_vdscertificate',
             'organizations.view_organization',
         ],
     },
@@ -49,6 +52,7 @@ ROLE_DEFINITIONS = {
             'aggregation.view_vendoraggregation', 'aggregation.view_vendortransaction',
             'certificates.view_issuedcertificate', 'certificates.change_issuedcertificate',
             'S3_TDS.view_s3tdscertificate', 'S3_TDS.view_treasurychallan',
+            'vds_certificate.view_vdscertificate',
             'organizations.view_organization',
         ],
     },
@@ -60,6 +64,7 @@ ROLE_DEFINITIONS = {
             'aggregation.view_vendoraggregation', 'aggregation.view_vendortransaction',
             'certificates.view_issuedcertificate',
             'S3_TDS.view_s3tdscertificate', 'S3_TDS.view_treasurychallan',
+            'vds_certificate.view_vdscertificate',
             'organizations.view_organization',
             'audit.view_auditlog',
         ],
@@ -71,7 +76,7 @@ class Command(BaseCommand):
     help = 'Seed initial RBAC roles, Django permissions, and default Organization settings.'
 
     def handle(self, *args, **options):
-        allowed_apps = ['accounts', 'organizations', 'vendors', 'imports', 'aggregation', 'certificates', 'S3_TDS', 'audit']
+        allowed_apps = ['accounts', 'organizations', 'vendors', 'imports', 'aggregation', 'certificates', 'S3_TDS', 'vds_certificate', 'audit']
         all_perms = list(
             Permission.objects.select_related('content_type').filter(
                 content_type__app_label__in=allowed_apps

@@ -44,8 +44,8 @@ const DRAWER_WIDTH = 260;
 const NAV_ITEMS = [
   { label: 'Dashboard', path: '/', icon: DashboardOutlined, permission: 'vendors.view_vendor' },
   { label: 'Vendor Directory', path: '/vendors', icon: StorefrontOutlined, permission: 'vendors.view_vendor' },
-  { label: 'Certificates', path: '/certificates', icon: VerifiedUserOutlined, permission: 'certificates.view_issuedcertificate' },
   { label: 'Schedule 3 TDS', path: '/s3-tds', icon: VerifiedUserOutlined, permission: 'S3_TDS.view_s3tdscertificate' },
+  { label: 'VDS Certificates (6.6)', path: '/vds-certificates', icon: VerifiedUserOutlined, permission: 'vds_certificate.view_vdscertificate' },
   { divider: true },
   { label: 'User Management', path: '/users', icon: PeopleOutline, permission: 'accounts.view_user' },
   { label: 'Roles & Permissions', path: '/roles', icon: AdminPanelSettingsOutlined, permission: 'accounts.view_role' },
@@ -58,6 +58,7 @@ const ROUTE_LABELS = {
   vendors: 'Vendor Directory',
   certificates: 'Certificates',
   's3-tds': 'Schedule 3 TDS',
+  'vds-certificates': 'VDS Certificates (6.6)',
   template: 'Template Editor',
   users: 'User Management',
   roles: 'Roles & Permissions',

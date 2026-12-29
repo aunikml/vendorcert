@@ -86,6 +86,10 @@ def test_s3_tds_preview_create_and_download_pdf():
     assert prev.data['total_tax_deducted'] == '18681.00'
     assert prev.data['amount_in_words'] == 'Eighteen Thousand Six Hundred Eighty One only'
 
+    prev_cert_pdf = client.get(f'/api/s3-tds/certificates/preview-pdf/?vendor={vendor.id}&period_type=monthly&reporting_year=2026&period_value=11')
+    assert prev_cert_pdf.status_code == 200
+    assert prev_cert_pdf.content.startswith(b'%PDF')
+
     created = client.post('/api/s3-tds/certificates/', {
         'vendor': vendor.id,
         'period_type': 'monthly',

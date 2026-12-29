@@ -219,7 +219,7 @@ class PermissionListView(APIView):
     required_permission = 'accounts.view_role'
 
     def get(self, request):
-        allowed_apps = ['accounts', 'organizations', 'vendors', 'imports', 'aggregation', 'certificates', 'S3_TDS', 'audit']
+        allowed_apps = ['accounts', 'organizations', 'vendors', 'imports', 'aggregation', 'certificates', 'S3_TDS', 'vds_certificate', 'audit']
         perms = Permission.objects.select_related('content_type').filter(
             content_type__app_label__in=allowed_apps
         ).order_by('content_type__app_label', 'codename')

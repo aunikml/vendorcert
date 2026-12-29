@@ -38,6 +38,28 @@ class Schedule3Template(models.Model):
     signatory_contact = models.CharField(max_length=150, default='02-58812791, 01759325385')
     show_bin_id = models.BooleanField(default=False)
 
+    # Exact logo & signature positioning on A4 (210mm x 297mm, top-left origin)
+    use_custom_logo_positions = models.BooleanField(default=False)
+    left_logo_x_mm = models.FloatField(default=15.0)
+    left_logo_y_mm = models.FloatField(default=10.0)
+    left_logo_width_mm = models.FloatField(default=38.0)
+    left_logo_height_mm = models.FloatField(default=14.0)
+
+    right_logo_x_mm = models.FloatField(default=165.0)
+    right_logo_y_mm = models.FloatField(default=10.0)
+    right_logo_width_mm = models.FloatField(default=28.0)
+    right_logo_height_mm = models.FloatField(default=16.0)
+
+    signature_x_mm = models.FloatField(default=115.0)
+    signature_y_mm = models.FloatField(default=215.0)
+    signature_width_mm = models.FloatField(default=42.0)
+    signature_height_mm = models.FloatField(default=20.0)
+
+    # VDS (Mushak 6.6) editable defaults
+    vds_withholder_name = models.CharField(max_length=255, default='Brac University, BRAC IED')
+    vds_withholder_address = models.CharField(max_length=255, default='Kha 224, Pragati Sarani, Merul Badda, Dhaka')
+    vds_withholder_bin = models.CharField(max_length=100, default='000697679-0101')
+
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
