@@ -30,6 +30,7 @@ const PERIOD_TYPES = [
   { value: 'monthly', label: 'Monthly' },
   { value: 'quarterly', label: 'Quarterly' },
   { value: 'half_yearly', label: 'Half-Yearly' },
+  { value: 'annual', label: 'Annual' },
 ];
 
 const QUARTERS = [
@@ -42,6 +43,10 @@ const QUARTERS = [
 const HALF_YEARS = [
   { value: 1, label: 'H1 (Jan - Jun)' },
   { value: 2, label: 'H2 (Jul - Dec)' },
+];
+
+const ANNUAL_OPTIONS = [
+  { value: 1, label: 'Full Year (Jan - Dec)' },
 ];
 
 export default function CreateCertificateDialog({
@@ -148,7 +153,9 @@ export default function CreateCertificateDialog({
       ? MONTH_NAMES.map((m, idx) => ({ value: idx + 1, label: m }))
       : periodType === 'quarterly'
         ? QUARTERS
-        : HALF_YEARS;
+        : periodType === 'half_yearly'
+          ? HALF_YEARS
+          : ANNUAL_OPTIONS;
 
   const handlePreviewPdf = async () => {
     if (!vendorId) {
@@ -379,7 +386,15 @@ export default function CreateCertificateDialog({
               <Grid item xs={12} sm={4}>
                 <TextField
                   select
-                  label={periodType === 'monthly' ? 'Month' : periodType === 'quarterly' ? 'Quarter' : 'Half-Year'}
+                  label={
+                    periodType === 'monthly'
+                      ? 'Month'
+                      : periodType === 'quarterly'
+                        ? 'Quarter'
+                        : periodType === 'half_yearly'
+                          ? 'Half-Year'
+                          : 'Period'
+                  }
                   fullWidth
                   required
                   value={periodValue}

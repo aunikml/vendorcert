@@ -59,10 +59,12 @@ class IssuedCertificate(models.Model):
     PERIOD_MONTHLY = 'monthly'
     PERIOD_QUARTERLY = 'quarterly'
     PERIOD_HALF_YEARLY = 'half_yearly'
+    PERIOD_ANNUAL = 'annual'
     PERIOD_TYPE_CHOICES = [
         (PERIOD_MONTHLY, 'Monthly'),
         (PERIOD_QUARTERLY, 'Quarterly'),
         (PERIOD_HALF_YEARLY, 'Half-Yearly'),
+        (PERIOD_ANNUAL, 'Annual'),
     ]
 
     certificate_number = models.CharField(max_length=100, unique=True, db_index=True, blank=True)
@@ -148,6 +150,8 @@ class IssuedCertificate(models.Model):
                 2: 'H2 (Jul - Dec)',
             }
             return f"{h_labels.get(period_value, f'H{period_value}')} {reporting_year}"
+        if period_type == IssuedCertificate.PERIOD_ANNUAL:
+            return f"Annual (Jan - Dec) {reporting_year}"
         return f"{reporting_year}"
 
     def save(self, *args, **kwargs):
@@ -160,6 +164,7 @@ class IssuedCertificate(models.Model):
                 self.PERIOD_MONTHLY: f"M{self.period_value:02d}",
                 self.PERIOD_QUARTERLY: f"Q{self.period_value}",
                 self.PERIOD_HALF_YEARLY: f"H{self.period_value}",
+                self.PERIOD_ANNUAL: 'A',
             }
             tag = code_map.get(self.period_type, 'P')
             prefix = f"CERT-{self.reporting_year}-{tag}"

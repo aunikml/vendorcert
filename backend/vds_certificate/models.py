@@ -77,10 +77,12 @@ class VdsCertificate(models.Model):
     PERIOD_MONTHLY = 'monthly'
     PERIOD_QUARTERLY = 'quarterly'
     PERIOD_HALF_YEARLY = 'half_yearly'
+    PERIOD_ANNUAL = 'annual'
     PERIOD_TYPE_CHOICES = [
         (PERIOD_MONTHLY, 'Monthly'),
         (PERIOD_QUARTERLY, 'Quarterly'),
         (PERIOD_HALF_YEARLY, 'Half-Yearly'),
+        (PERIOD_ANNUAL, 'Annual'),
     ]
 
     certificate_no = models.CharField(max_length=100, unique=True, db_index=True, blank=True)

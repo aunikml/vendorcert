@@ -56,6 +56,9 @@ def get_period_date_range(period_type: str, reporting_year: int, period_value: i
     elif period_type == S3TDSCertificate.PERIOD_QUARTERLY:
         start_month = (period_value - 1) * 3 + 1
         end_month = start_month + 2
+    elif period_type == S3TDSCertificate.PERIOD_ANNUAL:
+        start_month = 1
+        end_month = 12
     else:
         start_month = 1 if period_value == 1 else 7
         end_month = 6 if period_value == 1 else 12

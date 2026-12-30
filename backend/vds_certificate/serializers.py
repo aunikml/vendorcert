@@ -121,6 +121,8 @@ class VdsCertificateSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({'period_value': 'Quarterly period must be between 1 and 4.'})
         if period_type == VdsCertificate.PERIOD_HALF_YEARLY and not (1 <= period_value <= 2):
             raise serializers.ValidationError({'period_value': 'Half-yearly period must be between 1 and 2.'})
+        if period_type == VdsCertificate.PERIOD_ANNUAL and period_value != 1:
+            raise serializers.ValidationError({'period_value': 'Annual period value must be 1.'})
         return attrs
 
     def create(self, validated_data):

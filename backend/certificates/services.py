@@ -14,6 +14,8 @@ def get_period_months(period_type: str, period_value: int) -> list[int]:
         return [start, start + 1, start + 2]
     if period_type == IssuedCertificate.PERIOD_HALF_YEARLY:
         return [1, 2, 3, 4, 5, 6] if period_value == 1 else [7, 8, 9, 10, 11, 12]
+    if period_type == IssuedCertificate.PERIOD_ANNUAL:
+        return list(range(1, 13))
     return []
 
 
