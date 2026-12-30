@@ -136,7 +136,7 @@ def get_vendor_tds_summary(
     period_from, period_to = get_period_date_range(period_type, reporting_year, period_value)
     months = list(range(period_from.month, period_to.month + 1))
 
-    qs = VendorTransaction.objects.filter(vendor=vendor).filter(
+    qs = VendorTransaction.objects.select_related('tds_challan', 'vds_challan').filter(vendor=vendor).filter(
         Q(payment_date__gte=period_from, payment_date__lte=period_to)
         | Q(payment_date__isnull=True, batch__reporting_year=reporting_year, batch__reporting_month__in=months)
     ).order_by('payment_date', 'source_row_number')
@@ -355,11 +355,12 @@ def render_schedule3_pdf(
             else:
                 pct = str(getattr(tx, remarks_mode, '') or '-')
 
+            row_sec = (getattr(tx, 'section_code', '') or '').strip() or section_code
             sec6_rows.append([
                 str(idx),
                 p_date,
                 Paragraph(html.escape(details_val), cell_sm),
-                Paragraph(html.escape(section_code), cell_sm_c),
+                Paragraph(html.escape(row_sec), cell_sm_c),
                 _fmt_tk(paid_val),
                 _fmt_tk(tax_val),
                 Paragraph(html.escape(pct), cell_sm),
@@ -374,21 +375,49 @@ def render_schedule3_pdf(
     else:
         sec6_rows.append(['1', '-', 'No transactions in period', section_code, '0', '0', '-'])
 
-    sec6_table = Table(sec6_rows, colWidths=[10 * mm, 21 * mm, 52 * mm, 17 * mm, 24 * mm, 24 * mm, 32 * mm])
+    sec6_table = Table(sec6_rows, colWidths=[10 * mm, 21 * mm, 52 * mm, 17 * mm, 24 * mm, 24 * mm, 32 * mm], repeatRows=1)
     sec6_table.setStyle(TableStyle(sec6_styles))
     elements.append(sec6_table)
     elements.append(Spacer(1, 10))
 
-    elements.append(Paragraph('07. Payment of tax deducted at source to Government Treasury (Attach table as Applicable)', normal_sm))
+    sec7_heading_style = ParagraphStyle('Sec7Heading', parent=normal_sm, keepWithNext=True)
+    elements.append(Paragraph('07. Payment of tax deducted at source to Government Treasury (Attach table as Applicable)', sec7_heading_style))
     elements.append(Spacer(1, 3))
 
     sec7_rows = [[
         'SL No.', 'Challan Number', 'Date of Challan', 'Name of the\nBank',
         'Amount mentioned\nin Challan (Tk.)', 'Amount related to this\ncertificate (Tk.)', 'Remarks',
     ]]
-    row_count = len(tx_list) if tx_list else 1
-    if tx_list:
-        tax_field = fmap['tax_deducted']
+    tax_field = fmap['tax_deducted']
+    has_linked_challans = bool(tx_list and not challan and any(getattr(tx, 'tds_challan_id', None) for tx in tx_list))
+
+    if has_linked_challans:
+        # Group transactions by their linked TreasuryChallan so each challan appears cleanly
+        challan_groups = []
+        group_map = {}
+        for tx in tx_list:
+            ch = getattr(tx, 'tds_challan', None)
+            ch_key = ch.id if ch else None
+            if ch_key not in group_map:
+                group_map[ch_key] = {'challan': ch, 'tax_sum': Decimal('0.00')}
+                challan_groups.append(group_map[ch_key])
+            group_map[ch_key]['tax_sum'] += (getattr(tx, tax_field, Decimal('0.00')) or Decimal('0.00'))
+
+        row_count = len(challan_groups)
+        for sl_idx, grp in enumerate(challan_groups, start=1):
+            ch = grp['challan']
+            sec7_rows.append([
+                str(sl_idx),
+                ch.challan_number if ch else '-',
+                ch.challan_date.strftime('%d-%m-%Y') if ch else '-',
+                ch.bank_name if ch else '-',
+                _fmt_tk(ch.challan_amount) if ch else '0',
+                _fmt_tk(grp['tax_sum']),
+                (ch.remarks or 'Deposited Duly') if ch else 'Deposited Duly',
+            ])
+        span_single_challan = False
+    elif tx_list:
+        row_count = len(tx_list)
         for idx, tx in enumerate(tx_list, start=1):
             tax_val = getattr(tx, tax_field, Decimal('0.00')) or Decimal('0.00')
             sec7_rows.append([
@@ -400,7 +429,9 @@ def render_schedule3_pdf(
                 _fmt_tk(tax_val),
                 (challan.remarks if challan else 'Deposited Duly') if idx == 1 else '',
             ])
+        span_single_challan = row_count > 1
     else:
+        row_count = 1
         sec7_rows.append([
             '1',
             challan.challan_number if challan else '-',
@@ -410,6 +441,7 @@ def render_schedule3_pdf(
             _fmt_tk(total_tax_deducted),
             challan.remarks if challan else 'Deposited Duly',
         ])
+        span_single_challan = False
 
     sec7_rows.append(['Total', '', '', '', '', _fmt_tk(total_tax_deducted), ''])
     sec7_rows.append([f"In words: {amount_in_words or amount_to_words(total_tax_deducted)}", '', '', '', '', '', ''])
@@ -429,11 +461,11 @@ def render_schedule3_pdf(
         ('TOPPADDING', (0, 0), (-1, -1), 4),
         ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
     ]
-    if row_count > 1:
+    if span_single_challan:
         for col_i in (0, 1, 2, 3, 4, 6):
             sec7_styles.append(('SPAN', (col_i, 1), (col_i, row_count)))
 
-    sec7_table = Table(sec7_rows, colWidths=[12 * mm, 30 * mm, 22 * mm, 22 * mm, 30 * mm, 34 * mm, 30 * mm])
+    sec7_table = Table(sec7_rows, colWidths=[12 * mm, 30 * mm, 22 * mm, 22 * mm, 30 * mm, 34 * mm, 30 * mm], repeatRows=1)
     sec7_table.setStyle(TableStyle(sec7_styles))
     elements.append(sec7_table)
     elements.append(Spacer(1, 8))

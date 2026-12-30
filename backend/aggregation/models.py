@@ -28,6 +28,21 @@ class VendorTransaction(models.Model):
     other_adjusting = models.DecimalField(max_digits=18, decimal_places=2, default=Decimal('0.00'))
     net_payment_by_bank = models.DecimalField(max_digits=18, decimal_places=2, default=Decimal('0.00'))
     budget_code = models.CharField(max_length=100, blank=True, default='')
+    section_code = models.CharField(max_length=50, blank=True, default='')
+    tds_challan = models.ForeignKey(
+        'S3_TDS.TreasuryChallan',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='tds_transactions',
+    )
+    vds_challan = models.ForeignKey(
+        'S3_TDS.TreasuryChallan',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='vds_transactions',
+    )
     remarks = models.TextField(blank=True, default='')
     payment_date = models.DateField(null=True, blank=True)
     source_row_number = models.PositiveIntegerField()

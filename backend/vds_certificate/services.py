@@ -76,7 +76,7 @@ def get_vendor_vds_summary(
     period_from, period_to = get_period_date_range(period_type, reporting_year, period_value)
     months = list(range(period_from.month, period_to.month + 1))
 
-    qs = VendorTransaction.objects.filter(vendor=vendor).filter(
+    qs = VendorTransaction.objects.select_related('vds_challan', 'tds_challan').filter(vendor=vendor).filter(
         Q(payment_date__gte=period_from, payment_date__lte=period_to)
         | Q(payment_date__isnull=True, batch__reporting_year=reporting_year, batch__reporting_month__in=months)
     ).order_by('payment_date', 'source_row_number')
@@ -163,6 +163,11 @@ def render_vds_pdf(
     vat_field = fmap['vat_amount']
     vds_field = fmap['vds_deducted']
 
+    effective_challan = challan or (
+        next((tx.vds_challan for tx in tx_list if getattr(tx, 'vds_challan', None)), None)
+        if tx_list
+        else None
+    )
     if tx_list:
         tx_rows_html = []
         for idx, tx in enumerate(tx_list):
@@ -171,8 +176,8 @@ def render_vds_pdf(
                     f'<td rowspan="{row_count}" class="c">1</td>'
                     f'<td rowspan="{row_count}" class="c">{e(supplier_name_val)}</td>'
                     f'<td rowspan="{row_count}" class="c">{e(supplier_bin_val)}</td>'
-                    f'<td rowspan="{row_count}" class="c">{e(challan.challan_number if challan else "-")}</td>'
-                    f'<td rowspan="{row_count}" class="c">{e(challan.challan_date.strftime("%d-%m-%Y") if challan else "-")}</td>'
+                    f'<td rowspan="{row_count}" class="c">{e(effective_challan.challan_number if effective_challan else "-")}</td>'
+                    f'<td rowspan="{row_count}" class="c">{e(effective_challan.challan_date.strftime("%d-%m-%Y") if effective_challan else "-")}</td>'
                 )
             else:
                 left_cells = ''
