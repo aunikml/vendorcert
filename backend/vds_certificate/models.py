@@ -53,6 +53,9 @@ class VdsTemplate(models.Model):
     signatory_name = models.CharField(max_length=150, default='Md Masud Perves')
     signatory_designation = models.CharField(max_length=150, default='Deputy Manager, Finance and Accounts')
 
+    # Database field mapping for printed Mushak 6.6 slots
+    field_mapping = models.JSONField(default=dict, blank=True)
+
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

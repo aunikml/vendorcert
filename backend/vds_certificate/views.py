@@ -1,4 +1,5 @@
 from datetime import date
+import json
 from decimal import Decimal
 from types import SimpleNamespace
 from django.http import HttpResponse
@@ -47,7 +48,14 @@ class VdsTemplateView(APIView):
             tpl.footer_logo.delete(save=False)
             tpl.footer_logo = None
 
-        serializer = VdsTemplateSerializer(tpl, data=request.data, partial=True, context={'request': request})
+        data = request.data.copy() if hasattr(request.data, 'copy') else dict(request.data)
+        if isinstance(data.get('field_mapping'), str):
+            try:
+                data['field_mapping'] = json.loads(data['field_mapping'])
+            except ValueError:
+                pass
+
+        serializer = VdsTemplateSerializer(tpl, data=data, partial=True, context={'request': request})
         serializer.is_valid(raise_exception=True)
         serializer.save()
         log_audit_event(

@@ -1,8 +1,10 @@
 import csv
 import io
+import re
 from datetime import datetime, date
 from decimal import Decimal, InvalidOperation
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from audit.services import log_audit_event
@@ -12,22 +14,42 @@ from .models import CertificateBatch, BatchValidationError, ProcessingLog
 
 # Canonical column names mapped to accepted header aliases (lowercase, stripped)
 COLUMN_ALIASES = {
+    'vendor_id': ['vendor id', 'vendor code', 'account number', 'account no', 'a/c no'],
     'items': ['items', 'item'],
     'total_bill_amount': ['total bill amount'],
-    'toll': ['toll/amount of vds tds not applicable'],
-    'net_bill_without_toll': ['net bill without toll'],
+    'toll': [
+        'toll/amount of vds tds not applicable',
+        'toll/other exempted',
+        'amt. of vds tds not applicable',
+        'exempted/ additional',
+        'additional / exempted',
+        'adjustment/ exempted',
+        'exempted/ addition',
+        'adjust',
+    ],
+    'net_bill_without_toll': [
+        'net bill without toll',
+        'net bill without exempted',
+        'net bill',
+        'net bill amount',
+        'bill after adjusting',
+    ],
     'description': ['description'],
-    'vat_rate': ['vat % rate', 'vat %'],
+    'vat_rate': ['vat % rate', 'vat %', 'vat rate'],
     'vat_amount': ['vat'],
     'tax_rate': ['tx % rate', 'tax % rate'],
     'tax_amount': ['tax'],
     'net_amount': ['net amount'],
     'exempted_amount': ['exempted will be added', 'prev. vds amount need to deduct'],
-    'other_adjusting': ['other adjusting'],
+    'other_adjusting': [
+        'other adjusting',
+        'other adjusting (paid prior as advance)',
+        'return back',
+    ],
     'net_payment_by_bank': ['net payment by bank', 'net payment'],
     'budget_code': ['budget code'],
     'remarks': ['remarks', 'remakrs'],
-    'payment_date': ['payment date'],
+    'payment_date': ['payment date', 'date of payment'],
 }
 
 REQUIRED_CANONICAL_KEYS = [
@@ -64,6 +86,8 @@ DATE_FORMATS_US_FIRST = [
     '%m/%d/%Y',
     '%d/%m/%Y',
     '%d-%m-%Y',
+    '%d-%m-%y',
+    '%d/%m/%y',
     '%Y/%m/%d',
     '%d.%m.%Y',
     '%d %b %Y',
@@ -80,6 +104,8 @@ DATE_FORMATS_DMY_FIRST = [
     '%d/%m/%Y',
     '%m/%d/%Y',
     '%d-%m-%Y',
+    '%d-%m-%y',
+    '%d/%m/%y',
     '%Y/%m/%d',
     '%d.%m.%Y',
     '%d %b %Y',
@@ -199,10 +225,11 @@ def _read_csv_rows(batch: CertificateBatch):
                     except ValueError:
                         pass
 
-    # Detect BRAC IED format: banner rows above header OR 'Prev. VDS amount need to deduct' / 'Net Payment' / 'Remakrs'
+    # Detect BRAC IED format: banner rows above header, Vendor ID column, OR BRAC-specific column headers
     header_lower = [normalize_vendor_name(c).lower() for c in all_rows[header_idx]]
     is_brac_format = (
         header_idx > 0
+        or 'vendor_id' in col_map
         or 'prev. vds amount need to deduct' in header_lower
         or 'net payment' in header_lower
         or 'remakrs' in header_lower
@@ -210,10 +237,11 @@ def _read_csv_rows(batch: CertificateBatch):
 
     data_rows = []
     last_vendor_name = ''
+    last_vendor_id = ''
     for line_no, row_cells in enumerate(all_rows[header_idx + 1:], start=header_idx + 2):
         # Stop at reconciliation footer section
-        joined_start = ' '.join((c or '').strip().lower() for c in row_cells[:4])
-        if 'tds reconcile' in joined_start or 'vds reconcile' in joined_start:
+        joined_start = ' '.join((c or '').strip().lower() for c in row_cells[:6])
+        if any(tok in joined_start for tok in ('tds reconcile', 'vds reconcile', 'reconcilliation', 'reconciliation')):
             break
 
         # Skip completely empty lines
@@ -226,25 +254,51 @@ def _read_csv_rows(batch: CertificateBatch):
                 return ''
             return row_cells[idx] or ''
 
+        vendor_id_val = normalize_vendor_name(get_cell('vendor_id'))
         items_val = normalize_vendor_name(get_cell('items'))
         desc_val = normalize_vendor_name(get_cell('description'))
         pdate_val = (get_cell('payment_date') or '').strip()
 
-        # Skip grand-total summary rows (no vendor/item, no description, no payment date)
-        if not items_val and not desc_val and not pdate_val:
+        # Skip repeated header rows (e.g., mid-sheet header repeats)
+        if items_val.lower() in ('items', 'item') and desc_val.lower() == 'description':
             continue
+
+        # Skip grand-total / adjustment summary rows (no vendor/item, no description, no payment date)
+        if not vendor_id_val and not items_val and not desc_val and not pdate_val:
+            continue
+
+        # Skip footer/note rows without a payment date and without any primary monetary amount
+        if not pdate_val:
+            raw_bill = (get_cell('total_bill_amount') or '').strip()
+            has_money = any(
+                (get_cell(k) or '').strip() not in ('', '-', '0', '0.0', '0.00')
+                for k in ('total_bill_amount', 'net_amount', 'net_payment_by_bank', 'vat_amount', 'tax_amount')
+            )
+            if not has_money:
+                continue
+            if re.search(r'[A-Za-z]', raw_bill):
+                continue
+            if items_val.lower().startswith(('total', 'adjustment of payment', 'tds vds report', 'office rent')) or desc_val.lower().startswith(('total', 'adjustment of payment')):
+                continue
 
         if is_brac_format:
             if items_val:
                 last_vendor_name = items_val
+            if vendor_id_val:
+                last_vendor_id = vendor_id_val
+            elif items_val and not vendor_id_val:
+                last_vendor_id = ''
             vendor_name = items_val or last_vendor_name
+            vendor_id = vendor_id_val or last_vendor_id
             details_text = desc_val or items_val
         else:
             vendor_name = desc_val
+            vendor_id = vendor_id_val
             details_text = items_val
 
         data_rows.append({
             'row_number': line_no,
+            'vendor_id': vendor_id,
             'vendor_name': vendor_name,
             'details_text': details_text,
             'total_bill_amount': get_cell('total_bill_amount'),
@@ -310,7 +364,8 @@ def validate_batch_csv(batch: CertificateBatch, user=None, request=None) -> dict
     for row in rows:
         idx = row['row_number']
         vendor_name = row['vendor_name']
-        if not vendor_name:
+        vendor_id = row.get('vendor_id', '')
+        if not vendor_name and not vendor_id:
             invalid_rows.add(idx)
             errors_to_create.append(
                 BatchValidationError(
@@ -318,13 +373,13 @@ def validate_batch_csv(batch: CertificateBatch, user=None, request=None) -> dict
                     row_number=idx,
                     column_name='Vendor',
                     error_code='MISSING_VENDOR',
-                    error_message='Vendor name is required.',
+                    error_message='Vendor name or Vendor ID is required.',
                     raw_value='',
                     raw_row=row['raw'],
                 )
             )
         else:
-            unique_vendors.add(vendor_name)
+            unique_vendors.add(vendor_id or vendor_name)
 
         for key in MONETARY_KEYS:
             try:
@@ -432,16 +487,30 @@ def process_batch_csv(batch: CertificateBatch, user=None, request=None) -> dict:
         VendorAggregation.objects.filter(batch=batch).delete()
         VendorTransaction.objects.filter(batch=batch).delete()
 
-        vendor_cache: dict[str, Vendor] = {}
+        vendor_cache: dict[tuple[str, str], Vendor] = {}
         transactions_to_create = []
         agg_buckets: dict[int, dict] = {}
 
         for row in rows:
             vendor_name = row['vendor_name']
-            if vendor_name not in vendor_cache:
-                vendor, _ = Vendor.get_or_create_by_name(vendor_name)
-                vendor_cache[vendor_name] = vendor
-            vendor = vendor_cache[vendor_name]
+            vendor_id = row.get('vendor_id', '')
+            cache_key = (vendor_id.lower(), vendor_name.lower())
+            if cache_key not in vendor_cache:
+                vendor = None
+                if vendor_id:
+                    vendor = Vendor.objects.filter(
+                        Q(vendor_code__iexact=vendor_id) | Q(account_number__iexact=vendor_id)
+                    ).first()
+                if vendor is None and vendor_name:
+                    vendor, _ = Vendor.get_or_create_by_name(vendor_name)
+                    if vendor_id and (not vendor.account_number):
+                        vendor.account_number = vendor_id
+                        vendor.vendor_code = vendor_id
+                        vendor.save(update_fields=['account_number', 'vendor_code'])
+                if vendor is None and vendor_id:
+                    vendor, _ = Vendor.get_or_create_by_name(vendor_id)
+                vendor_cache[cache_key] = vendor
+            vendor = vendor_cache[cache_key]
 
             total_bill = parse_decimal(row['total_bill_amount'])
             toll_amt = parse_decimal(row['toll'])

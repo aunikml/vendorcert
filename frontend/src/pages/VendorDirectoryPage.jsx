@@ -23,6 +23,7 @@ import {
   CircularProgress,
   Typography,
   LinearProgress,
+  Divider,
 } from '@mui/material';
 import {
   AddOutlined,
@@ -33,6 +34,7 @@ import {
   CloudUploadOutlined,
   InsertDriveFileOutlined,
   TableChartOutlined,
+  UploadFileOutlined,
 } from '@mui/icons-material';
 import apiClient, { extractApiError } from '../api/client';
 import { useAuth } from '../context/AuthContext';
@@ -54,6 +56,11 @@ const EMPTY_FORM = {
   tax_id: '',
   bin_id: '',
   address: '',
+  account_number: '',
+  bank_name: '',
+  branch_name: '',
+  routing_number: '',
+  account_name: '',
 };
 
 export default function VendorDirectoryPage() {
@@ -87,6 +94,11 @@ export default function VendorDirectoryPage() {
   const [validationErrors, setValidationErrors] = useState([]);
   const [excelOpen, setExcelOpen] = useState(false);
   const fileInputRef = useRef(null);
+  const [vendorUploadOpen, setVendorUploadOpen] = useState(false);
+  const [vendorUploadFile, setVendorUploadFile] = useState(null);
+  const [vendorUploading, setVendorUploading] = useState(false);
+  const [vendorUploadError, setVendorUploadError] = useState('');
+  const vendorFileInputRef = useRef(null);
 
   const navigate = useNavigate();
   const { hasPermission } = useAuth();
@@ -134,6 +146,11 @@ export default function VendorDirectoryPage() {
       tax_id: v.tax_id || '',
       bin_id: v.bin_id || '',
       address: v.address || '',
+      account_number: v.account_number || '',
+      bank_name: v.bank_name || '',
+      branch_name: v.branch_name || '',
+      routing_number: v.routing_number || '',
+      account_name: v.account_name || '',
     });
     setDialogOpen(true);
   };
@@ -217,6 +234,30 @@ export default function VendorDirectoryPage() {
     }
   };
 
+  const handleVendorMasterUpload = async () => {
+    if (!vendorUploadFile) {
+      setVendorUploadError('Please select a .xlsx or .csv vendor file.');
+      return;
+    }
+    setVendorUploading(true);
+    setVendorUploadError('');
+    try {
+      const formData = new FormData();
+      formData.append('file', vendorUploadFile);
+      const res = await apiClient.post('/vendors/upload-vendors/', formData, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
+      notify(res.data.detail || 'Vendors imported successfully.', 'success');
+      setVendorUploadOpen(false);
+      setVendorUploadFile(null);
+      fetchVendors();
+    } catch (err) {
+      setVendorUploadError(extractApiError(err, 'Vendor upload failed.'));
+    } finally {
+      setVendorUploading(false);
+    }
+  };
+
   return (
     <Box>
       <PageHeader
@@ -243,6 +284,17 @@ export default function VendorDirectoryPage() {
                 }}
               >
                 Upload CSV
+              </Button>
+              <Button
+                variant="outlined"
+                startIcon={<UploadFileOutlined />}
+                onClick={() => {
+                  setVendorUploadFile(null);
+                  setVendorUploadError('');
+                  setVendorUploadOpen(true);
+                }}
+              >
+                Upload Vendors
               </Button>
               <Button variant="contained" startIcon={<AddOutlined />} onClick={openCreate}>
                 Add Vendor
@@ -318,12 +370,13 @@ export default function VendorDirectoryPage() {
               <Table>
                 <TableHead>
                   <TableRow>
-                    <TableCell>Vendor Code</TableCell>
+                    <TableCell>Vendor ID</TableCell>
                     <TableCell>Vendor Name</TableCell>
                     <TableCell>BIN ID</TableCell>
                     <TableCell>Status</TableCell>
-                    <TableCell>Tax ID</TableCell>
-                    <TableCell>Email</TableCell>
+                    <TableCell>TIN</TableCell>
+                    <TableCell>Mobile</TableCell>
+                    <TableCell>Bank / Account</TableCell>
                     <TableCell align="right">Transactions</TableCell>
                     <TableCell align="right">Actions</TableCell>
                   </TableRow>
@@ -348,7 +401,19 @@ export default function VendorDirectoryPage() {
                         <StatusChip status={v.status} />
                       </TableCell>
                       <TableCell>{v.tax_id || '-'}</TableCell>
-                      <TableCell>{v.email || '-'}</TableCell>
+                      <TableCell>{v.phone || '-'}</TableCell>
+                      <TableCell>
+                        {v.bank_name ? (
+                          <Box>
+                            <Typography variant="body2">{v.bank_name}</Typography>
+                            <Typography variant="caption" color="text.secondary">
+                              {v.account_number || '-'}
+                            </Typography>
+                          </Box>
+                        ) : (
+                          '-'
+                        )}
+                      </TableCell>
                       <TableCell align="right">{v.transaction_count}</TableCell>
                       <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
                         <Button
@@ -404,7 +469,7 @@ export default function VendorDirectoryPage() {
           <Grid container spacing={2} sx={{ mt: 0.5 }}>
             <Grid item xs={12} sm={6}>
               <TextField
-                label="Vendor Code (auto if blank)"
+                label="Vendor ID (uses Account No. if blank)"
                 fullWidth
                 value={form.vendor_code}
                 onChange={(e) => setForm({ ...form, vendor_code: e.target.value })}
@@ -442,7 +507,7 @@ export default function VendorDirectoryPage() {
             </Grid>
             <Grid item xs={12} sm={6}>
               <TextField
-                label="Phone"
+                label="Mobile"
                 fullWidth
                 value={form.phone}
                 onChange={(e) => setForm({ ...form, phone: e.target.value })}
@@ -450,7 +515,7 @@ export default function VendorDirectoryPage() {
             </Grid>
             <Grid item xs={12} sm={6}>
               <TextField
-                label="Tax ID / TIN"
+                label="TIN"
                 fullWidth
                 value={form.tax_id}
                 onChange={(e) => setForm({ ...form, tax_id: e.target.value })}
@@ -458,7 +523,7 @@ export default function VendorDirectoryPage() {
             </Grid>
             <Grid item xs={12} sm={6}>
               <TextField
-                label="BIN ID"
+                label="BIN"
                 fullWidth
                 value={form.bin_id}
                 onChange={(e) => setForm({ ...form, bin_id: e.target.value })}
@@ -472,6 +537,52 @@ export default function VendorDirectoryPage() {
                 rows={2}
                 value={form.address}
                 onChange={(e) => setForm({ ...form, address: e.target.value })}
+              />
+            </Grid>
+            <Grid item xs={12}>
+              <Divider sx={{ my: 0.5 }} />
+              <Typography variant="subtitle2" sx={{ mt: 1 }}>
+                Bank Account Details
+              </Typography>
+            </Grid>
+            <Grid item xs={12} sm={6}>
+              <TextField
+                label="Account Name"
+                fullWidth
+                value={form.account_name}
+                onChange={(e) => setForm({ ...form, account_name: e.target.value })}
+              />
+            </Grid>
+            <Grid item xs={12} sm={6}>
+              <TextField
+                label="Account Number"
+                fullWidth
+                value={form.account_number}
+                onChange={(e) => setForm({ ...form, account_number: e.target.value })}
+              />
+            </Grid>
+            <Grid item xs={12} sm={6}>
+              <TextField
+                label="Bank Name"
+                fullWidth
+                value={form.bank_name}
+                onChange={(e) => setForm({ ...form, bank_name: e.target.value })}
+              />
+            </Grid>
+            <Grid item xs={12} sm={6}>
+              <TextField
+                label="Branch Name"
+                fullWidth
+                value={form.branch_name}
+                onChange={(e) => setForm({ ...form, branch_name: e.target.value })}
+              />
+            </Grid>
+            <Grid item xs={12} sm={6}>
+              <TextField
+                label="Routing Number"
+                fullWidth
+                value={form.routing_number}
+                onChange={(e) => setForm({ ...form, routing_number: e.target.value })}
               />
             </Grid>
           </Grid>
@@ -637,6 +748,77 @@ export default function VendorDirectoryPage() {
         onClose={() => setExcelOpen(false)}
         onImported={fetchVendors}
       />
+
+      <Dialog
+        open={vendorUploadOpen}
+        onClose={() => !vendorUploading && setVendorUploadOpen(false)}
+        maxWidth="sm"
+        fullWidth
+      >
+        <DialogTitle>Upload Vendor Master (.xlsx / .csv)</DialogTitle>
+        <DialogContent>
+          {vendorUploadError && (
+            <Alert severity="error" sx={{ mb: 2 }}>
+              {vendorUploadError}
+            </Alert>
+          )}
+          <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+            Upload an Excel (.xlsx) or CSV (.csv) file containing vendor details (Vendor Name,
+            Address, TIN, BIN, Mobile, Account Number, Bank Name, Branch Name, Routing Number,
+            Account Name). Account Number will automatically be used as the Vendor ID.
+          </Typography>
+          <Box
+            onClick={() => vendorFileInputRef.current?.click()}
+            sx={{
+              border: '2px dashed #CBD5E1',
+              backgroundColor: '#F8FAFC',
+              borderRadius: 2,
+              p: 3.5,
+              textAlign: 'center',
+              cursor: 'pointer',
+            }}
+          >
+            <input
+              ref={vendorFileInputRef}
+              type="file"
+              accept=".xlsx,.csv"
+              hidden
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) {
+                  setVendorUploadFile(file);
+                  setVendorUploadError('');
+                }
+              }}
+            />
+            <UploadFileOutlined sx={{ fontSize: 36, color: 'primary.main', mb: 1 }} />
+            <Typography variant="subtitle2" fontWeight={600}>
+              {vendorUploadFile ? vendorUploadFile.name : 'Click to select .xlsx or .csv file'}
+            </Typography>
+            {vendorUploadFile && (
+              <Typography variant="caption" color="text.secondary">
+                {formatBytes(vendorUploadFile.size)}
+              </Typography>
+            )}
+          </Box>
+        </DialogContent>
+        <DialogActions sx={{ px: 3, pb: 2 }}>
+          <Button
+            onClick={() => setVendorUploadOpen(false)}
+            disabled={vendorUploading}
+            color="inherit"
+          >
+            Cancel
+          </Button>
+          <Button
+            variant="contained"
+            onClick={handleVendorMasterUpload}
+            disabled={vendorUploading || !vendorUploadFile}
+          >
+            {vendorUploading ? 'Uploading...' : 'Import Vendors'}
+          </Button>
+        </DialogActions>
+      </Dialog>
     </Box>
   );
 }

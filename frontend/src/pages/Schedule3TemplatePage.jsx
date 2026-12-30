@@ -6,6 +6,7 @@ import {
   CardContent,
   Grid,
   TextField,
+  MenuItem,
   Button,
   Typography,
   Divider,
@@ -244,6 +245,7 @@ export default function Schedule3TemplatePage() {
         'signature_x_mm', 'signature_y_mm', 'signature_width_mm', 'signature_height_mm',
       ];
       numFields.forEach((k) => fd.append(k, String(form[k] ?? 0)));
+      fd.append('field_mapping', JSON.stringify(form.resolved_field_mapping || form.field_mapping || {}));
 
       if (leftLogoFile) fd.append('left_logo', leftLogoFile);
       if (rightLogoFile) fd.append('right_logo', rightLogoFile);
@@ -581,6 +583,60 @@ export default function Schedule3TemplatePage() {
                     value={form.signatory_contact || ''}
                     onChange={(e) => setForm({ ...form, signatory_contact: e.target.value })}
                   />
+                </CardContent>
+              </Card>
+            </Grid>
+
+            <Grid item xs={12}>
+              <Card>
+                <CardContent>
+                  <Typography variant="h6" sx={{ mb: 0.5 }}>
+                    Database Field Mapping (Schedule 3)
+                  </Typography>
+                  <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+                    Choose which database column is printed in each Schedule 3 certificate field.
+                  </Typography>
+                  <Grid container spacing={2}>
+                    {[
+                      { key: 'payee_name', label: '01. Name of the Payee' },
+                      { key: 'payee_address', label: '02. Address of the Payee' },
+                      { key: 'payee_tin', label: '04. 12-Digit TIN / ID' },
+                      { key: 'details_of_payment', label: '06. Details of Payment' },
+                      { key: 'amount_paid', label: '06. Amount Paid (Tk.)' },
+                      { key: 'tax_deducted', label: '06. Amount of Tax Deducted (Tk.)' },
+                      { key: 'row_remarks', label: '06. Remarks' },
+                    ].map((slot) => {
+                      const opts = form.available_field_options?.[slot.key] || [];
+                      const curVal = form.resolved_field_mapping?.[slot.key] || '';
+                      return (
+                        <Grid item xs={12} sm={6} md={4} key={slot.key}>
+                          <TextField
+                            select
+                            label={slot.label}
+                            fullWidth
+                            size="small"
+                            disabled={!canEdit}
+                            value={curVal}
+                            onChange={(e) =>
+                              setForm({
+                                ...form,
+                                resolved_field_mapping: {
+                                  ...(form.resolved_field_mapping || {}),
+                                  [slot.key]: e.target.value,
+                                },
+                              })
+                            }
+                          >
+                            {opts.map((o) => (
+                              <MenuItem key={o.value} value={o.value}>
+                                {o.label}
+                              </MenuItem>
+                            ))}
+                          </TextField>
+                        </Grid>
+                      );
+                    })}
+                  </Grid>
                 </CardContent>
               </Card>
             </Grid>

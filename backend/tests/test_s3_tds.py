@@ -110,9 +110,14 @@ def test_s3_tds_preview_create_and_download_pdf():
     # Template get, patch, and preview PDF
     tpl_resp = client.get('/api/s3-tds/template/')
     assert tpl_resp.status_code == 200
-    patch_resp = client.patch('/api/s3-tds/template/', {'header_title': 'Schedule 3 (Custom)'}, format='json')
+    patch_resp = client.patch('/api/s3-tds/template/', {
+        'header_title': 'Schedule 3 (Custom)',
+        'field_mapping': {'amount_paid': 'net_payment_by_bank', 'payee_tin': 'bin_id'},
+    }, format='json')
     assert patch_resp.status_code == 200
     assert patch_resp.data['header_title'] == 'Schedule 3 (Custom)'
+    assert patch_resp.data['resolved_field_mapping']['amount_paid'] == 'net_payment_by_bank'
+    assert patch_resp.data['resolved_field_mapping']['payee_tin'] == 'bin_id'
     prev_pdf = client.get('/api/s3-tds/template/preview-pdf/')
     assert prev_pdf.status_code == 200
     assert prev_pdf.content.startswith(b'%PDF')

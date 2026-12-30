@@ -64,7 +64,72 @@ def get_period_date_range(period_type: str, reporting_year: int, period_value: i
     return date(reporting_year, start_month, 1), date(reporting_year, end_month, last_day)
 
 
-def get_vendor_tds_summary(vendor, period_type: str, reporting_year: int, period_value: int) -> dict:
+DEFAULT_S3_FIELD_MAPPING = {
+    'payee_name': 'vendor_name',
+    'payee_address': 'address',
+    'payee_tin': 'tax_id',
+    'details_of_payment': 'items',
+    'amount_paid': 'total_bill_amount',
+    'tax_deducted': 'tax_amount',
+    'row_remarks': 'auto_tax_rate',
+}
+
+S3_FIELD_OPTIONS = {
+    'payee_name': [
+        ('vendor_name', 'Vendor Name (vendor.vendor_name)'),
+        ('normalized_name', 'Normalized Name (vendor.normalized_name)'),
+    ],
+    'payee_address': [
+        ('address', 'Vendor Address (vendor.address)'),
+    ],
+    'payee_tin': [
+        ('tax_id', 'Tax ID / 12-digit TIN (vendor.tax_id)'),
+        ('bin_id', 'BIN ID (vendor.bin_id)'),
+        ('vendor_code', 'Vendor Code (vendor.vendor_code)'),
+    ],
+    'details_of_payment': [
+        ('items', 'Description / Details (tx.items)'),
+        ('remarks', 'Remarks (tx.remarks)'),
+        ('budget_code', 'Budget Code (tx.budget_code)'),
+    ],
+    'amount_paid': [
+        ('total_bill_amount', 'Total Bill Amount (tx.total_bill_amount)'),
+        ('net_bill_without_toll', 'Net Bill without Toll (tx.net_bill_without_toll)'),
+        ('net_amount', 'Net Amount (tx.net_amount)'),
+        ('net_payment_by_bank', 'Net Payment by Bank (tx.net_payment_by_bank)'),
+    ],
+    'tax_deducted': [
+        ('tax_amount', 'TAX Amount (tx.tax_amount)'),
+        ('vat_amount', 'VAT Amount (tx.vat_amount)'),
+    ],
+    'row_remarks': [
+        ('auto_tax_rate', 'Auto Tax % Rate (e.g. Tax deducted @ 5%)'),
+        ('remarks', 'Transaction Remarks (tx.remarks)'),
+        ('budget_code', 'Budget Code (tx.budget_code)'),
+        ('items', 'Details / Description (tx.items)'),
+    ],
+}
+
+
+def resolve_s3_mapping(template: Schedule3Template | None) -> dict[str, str]:
+    raw = (template.field_mapping if template and isinstance(template.field_mapping, dict) else {}) or {}
+    resolved = dict(DEFAULT_S3_FIELD_MAPPING)
+    for key, options in S3_FIELD_OPTIONS.items():
+        allowed = {opt[0] for opt in options}
+        if raw.get(key) in allowed:
+            resolved[key] = raw[key]
+    return resolved
+
+
+def get_vendor_tds_summary(
+    vendor,
+    period_type: str,
+    reporting_year: int,
+    period_value: int,
+    template: Schedule3Template | None = None,
+) -> dict:
+    tpl = template or Schedule3Template.get_active()
+    fmap = resolve_s3_mapping(tpl)
     period_from, period_to = get_period_date_range(period_type, reporting_year, period_value)
     months = list(range(period_from.month, period_to.month + 1))
 
@@ -73,9 +138,11 @@ def get_vendor_tds_summary(vendor, period_type: str, reporting_year: int, period
         | Q(payment_date__isnull=True, batch__reporting_year=reporting_year, batch__reporting_month__in=months)
     ).order_by('payment_date', 'source_row_number')
 
+    paid_field = fmap['amount_paid']
+    tax_field = fmap['tax_deducted']
     agg = qs.aggregate(
-        total_amount_paid=Sum('total_bill_amount'),
-        total_tax_deducted=Sum('tax_amount'),
+        total_amount_paid=Sum(paid_field),
+        total_tax_deducted=Sum(tax_field),
     )
     total_paid = agg['total_amount_paid'] or Decimal('0.00')
     total_tax = agg['total_tax_deducted'] or Decimal('0.00')
@@ -216,14 +283,19 @@ def render_schedule3_pdf(
     elements.append(header_meta)
     elements.append(Spacer(1, 2))
 
-    has_tin = bool((vendor.tax_id or '').strip())
+    # Section 01 - 05 Payee Info
+    fmap = resolve_s3_mapping(tpl)
+    payee_name_val = getattr(vendor, fmap['payee_name'], '') or vendor.vendor_name
+    payee_addr_val = getattr(vendor, fmap['payee_address'], '') or '-'
+    payee_tin_val = getattr(vendor, fmap['payee_tin'], '') or ''
+    has_tin = bool(str(payee_tin_val).strip())
     period_str = f"{period_from.strftime('%d %b %Y')}- {period_to.strftime('%d %b %Y')}"
 
     payee_rows = [
-        ['01', 'Name of the payee', vendor.vendor_name],
-        ['02', 'Address of the payee', vendor.address or '-'],
+        ['01', 'Name of the payee', payee_name_val],
+        ['02', 'Address of the payee', payee_addr_val],
         ['03', 'Whether payer has TIN', _tin_checkbox_widget(has_tin)],
-        ['04', '12 digit TIN (if answer of 03 is Yes)', vendor.tax_id or '-'],
+        ['04', '12 digit TIN (if answer of 03 is Yes)', payee_tin_val or '-'],
         ['05', 'Paid for a Period [ From (date) - to (date)]', period_str],
     ]
     payee_table = Table(payee_rows, colWidths=[12 * mm, 76 * mm, 92 * mm])
@@ -261,20 +333,32 @@ def render_schedule3_pdf(
     if tx_list:
         cell_sm = ParagraphStyle('CellSm', parent=styles['Normal'], fontName='Helvetica', fontSize=7.8, leading=9.5)
         cell_sm_c = ParagraphStyle('CellSmC', parent=cell_sm, alignment=1)
+        details_field = fmap['details_of_payment']
+        paid_field = fmap['amount_paid']
+        tax_field = fmap['tax_deducted']
+        remarks_mode = fmap['row_remarks']
+
         for idx, tx in enumerate(tx_list, start=1):
             p_date = tx.payment_date.strftime('%d-%m-%Y') if tx.payment_date else '-'
-            if tx.tax_percentage is not None:
-                pct_str = f"{tx.tax_percentage:g}%"
-                pct = f"Tax deducted @ {pct_str}"
+            details_val = str(getattr(tx, details_field, '') or 'Services')
+            paid_val = getattr(tx, paid_field, Decimal('0.00')) or Decimal('0.00')
+            tax_val = getattr(tx, tax_field, Decimal('0.00')) or Decimal('0.00')
+
+            if remarks_mode == 'auto_tax_rate':
+                if tx.tax_percentage is not None:
+                    pct = f"Tax deducted @ {tx.tax_percentage:g}%"
+                else:
+                    pct = tx.remarks or '-'
             else:
-                pct = tx.remarks or '-'
+                pct = str(getattr(tx, remarks_mode, '') or '-')
+
             sec6_rows.append([
                 str(idx),
                 p_date,
-                Paragraph(html.escape(tx.items or 'Services'), cell_sm),
+                Paragraph(html.escape(details_val), cell_sm),
                 Paragraph(html.escape(section_code), cell_sm_c),
-                _fmt_tk(tx.total_bill_amount),
-                _fmt_tk(tx.tax_amount),
+                _fmt_tk(paid_val),
+                _fmt_tk(tax_val),
                 Paragraph(html.escape(pct), cell_sm),
             ])
         if len(tx_list) > 1:
@@ -301,14 +385,16 @@ def render_schedule3_pdf(
     ]]
     row_count = len(tx_list) if tx_list else 1
     if tx_list:
+        tax_field = fmap['tax_deducted']
         for idx, tx in enumerate(tx_list, start=1):
+            tax_val = getattr(tx, tax_field, Decimal('0.00')) or Decimal('0.00')
             sec7_rows.append([
                 '1' if idx == 1 else '',
                 challan.challan_number if (idx == 1 and challan) else '',
                 challan.challan_date.strftime('%d-%m-%Y') if (idx == 1 and challan) else '',
                 challan.bank_name if (idx == 1 and challan) else '',
                 _fmt_tk(challan.challan_amount) if (idx == 1 and challan) else '',
-                _fmt_tk(tx.tax_amount),
+                _fmt_tk(tax_val),
                 (challan.remarks if challan else 'Deposited Duly') if idx == 1 else '',
             ])
     else:

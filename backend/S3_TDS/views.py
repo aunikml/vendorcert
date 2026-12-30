@@ -1,4 +1,5 @@
 from datetime import date
+import json
 from decimal import Decimal
 from types import SimpleNamespace
 from django.http import HttpResponse
@@ -45,7 +46,14 @@ class Schedule3TemplateView(APIView):
             tpl.signature_seal_image.delete(save=False)
             tpl.signature_seal_image = None
 
-        serializer = Schedule3TemplateSerializer(tpl, data=request.data, partial=True, context={'request': request})
+        data = request.data.copy() if hasattr(request.data, 'copy') else dict(request.data)
+        if isinstance(data.get('field_mapping'), str):
+            try:
+                data['field_mapping'] = json.loads(data['field_mapping'])
+            except ValueError:
+                pass
+
+        serializer = Schedule3TemplateSerializer(tpl, data=data, partial=True, context={'request': request})
         serializer.is_valid(raise_exception=True)
         serializer.save()
         log_audit_event(
@@ -123,8 +131,9 @@ class TreasuryChallanViewSet(viewsets.ModelViewSet):
         'partial_update': 'S3_TDS.change_treasurychallan',
         'destroy': 'S3_TDS.delete_treasurychallan',
     }
-    filter_backends = [filters.SearchFilter, filters.OrderingFilter]
-    search_fields = ['challan_number', 'bank_name']
+    filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
+    filterset_fields = ['vendor']
+    search_fields = ['challan_number', 'bank_name', 'vendor__vendor_name']
     ordering = ['-challan_date']
 
 

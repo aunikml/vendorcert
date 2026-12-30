@@ -6,6 +6,7 @@ import {
   CardContent,
   Grid,
   TextField,
+  MenuItem,
   Button,
   Typography,
   Divider,
@@ -225,6 +226,7 @@ export default function VdsTemplatePage() {
         'footer_logo_x_mm', 'footer_logo_y_mm', 'footer_logo_width_mm', 'footer_logo_height_mm',
       ];
       numFields.forEach((k) => fd.append(k, String(form[k] ?? 0)));
+      fd.append('field_mapping', JSON.stringify(form.resolved_field_mapping || form.field_mapping || {}));
 
       if (centerFile) fd.append('center_logo', centerFile);
       if (sigFile) fd.append('signature_seal_image', sigFile);
@@ -551,6 +553,58 @@ export default function VdsTemplatePage() {
                     value={form.signatory_designation || ''}
                     onChange={(e) => setForm({ ...form, signatory_designation: e.target.value })}
                   />
+                </CardContent>
+              </Card>
+            </Grid>
+
+            <Grid item xs={12}>
+              <Card>
+                <CardContent>
+                  <Typography variant="h6" sx={{ mb: 0.5 }}>
+                    Database Field Mapping (Mushak 6.6)
+                  </Typography>
+                  <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+                    Choose which database column is printed in each VDS Certificate (Mushak 6.6) field.
+                  </Typography>
+                  <Grid container spacing={2}>
+                    {[
+                      { key: 'supplier_name', label: '(২) Supplier Name' },
+                      { key: 'supplier_bin', label: '(৩) Supplier BIN' },
+                      { key: 'supply_value', label: '(৬) Total Supply Value (Tk.)' },
+                      { key: 'vat_amount', label: '(৭) VAT Amount (Tk.)' },
+                      { key: 'vds_deducted', label: '(৮) VDS Deducted (Tk.)' },
+                    ].map((slot) => {
+                      const opts = form.available_field_options?.[slot.key] || [];
+                      const curVal = form.resolved_field_mapping?.[slot.key] || '';
+                      return (
+                        <Grid item xs={12} sm={6} md={4} key={slot.key}>
+                          <TextField
+                            select
+                            label={slot.label}
+                            fullWidth
+                            size="small"
+                            disabled={!canEdit}
+                            value={curVal}
+                            onChange={(e) =>
+                              setForm({
+                                ...form,
+                                resolved_field_mapping: {
+                                  ...(form.resolved_field_mapping || {}),
+                                  [slot.key]: e.target.value,
+                                },
+                              })
+                            }
+                          >
+                            {opts.map((o) => (
+                              <MenuItem key={o.value} value={o.value}>
+                                {o.label}
+                              </MenuItem>
+                            ))}
+                          </TextField>
+                        </Grid>
+                      );
+                    })}
+                  </Grid>
                 </CardContent>
               </Card>
             </Grid>

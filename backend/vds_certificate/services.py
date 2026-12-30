@@ -19,7 +19,60 @@ def _fmt_tk(val: Decimal) -> str:
     return f"{val:,.2f}"
 
 
-def get_vendor_vds_summary(vendor, period_type: str, reporting_year: int, period_value: int) -> dict:
+DEFAULT_VDS_FIELD_MAPPING = {
+    'supplier_name': 'vendor_name',
+    'supplier_bin': 'bin_id',
+    'supply_value': 'total_bill_amount',
+    'vat_amount': 'vat_amount',
+    'vds_deducted': 'vat_amount',
+}
+
+VDS_FIELD_OPTIONS = {
+    'supplier_name': [
+        ('vendor_name', 'Vendor Name (vendor.vendor_name)'),
+        ('normalized_name', 'Normalized Name (vendor.normalized_name)'),
+    ],
+    'supplier_bin': [
+        ('bin_id', 'BIN ID (vendor.bin_id)'),
+        ('tax_id', 'Tax ID / TIN (vendor.tax_id)'),
+        ('vendor_code', 'Vendor Code (vendor.vendor_code)'),
+    ],
+    'supply_value': [
+        ('total_bill_amount', 'Total Bill Amount (tx.total_bill_amount)'),
+        ('net_bill_without_toll', 'Net Bill without Toll (tx.net_bill_without_toll)'),
+        ('net_amount', 'Net Amount (tx.net_amount)'),
+        ('net_payment_by_bank', 'Net Payment by Bank (tx.net_payment_by_bank)'),
+    ],
+    'vat_amount': [
+        ('vat_amount', 'VAT Amount (tx.vat_amount)'),
+    ],
+    'vds_deducted': [
+        ('vat_amount', 'VAT Amount (tx.vat_amount)'),
+        ('exempted_amount', 'Prev. VDS / Exempted Amount (tx.exempted_amount)'),
+        ('tax_amount', 'TAX Amount (tx.tax_amount)'),
+    ],
+}
+
+
+def resolve_vds_mapping(template: VdsTemplate | None) -> dict[str, str]:
+    raw = (template.field_mapping if template and isinstance(template.field_mapping, dict) else {}) or {}
+    resolved = dict(DEFAULT_VDS_FIELD_MAPPING)
+    for key, options in VDS_FIELD_OPTIONS.items():
+        allowed = {opt[0] for opt in options}
+        if raw.get(key) in allowed:
+            resolved[key] = raw[key]
+    return resolved
+
+
+def get_vendor_vds_summary(
+    vendor,
+    period_type: str,
+    reporting_year: int,
+    period_value: int,
+    template: VdsTemplate | None = None,
+) -> dict:
+    tpl = template or VdsTemplate.get_active()
+    fmap = resolve_vds_mapping(tpl)
     period_from, period_to = get_period_date_range(period_type, reporting_year, period_value)
     months = list(range(period_from.month, period_to.month + 1))
 
@@ -29,11 +82,13 @@ def get_vendor_vds_summary(vendor, period_type: str, reporting_year: int, period
     ).order_by('payment_date', 'source_row_number')
 
     agg = qs.aggregate(
-        total_supply_amount=Sum('total_bill_amount'),
-        total_vat_amount=Sum('vat_amount'),
+        total_supply_amount=Sum(fmap['supply_value']),
+        total_vat_amount=Sum(fmap['vat_amount']),
+        total_vds_deducted=Sum(fmap['vds_deducted']),
     )
     total_supply = agg['total_supply_amount'] or Decimal('0.00')
     total_vat = agg['total_vat_amount'] or Decimal('0.00')
+    total_vds = agg['total_vds_deducted'] or Decimal('0.00')
 
     return {
         'period_from': period_from,
@@ -42,7 +97,7 @@ def get_vendor_vds_summary(vendor, period_type: str, reporting_year: int, period
         'transaction_count': qs.count(),
         'total_supply_amount': total_supply,
         'total_vat_amount': total_vat,
-        'total_vds_deducted': total_vat,
+        'total_vds_deducted': total_vds,
     }
 
 
@@ -101,6 +156,12 @@ def render_vds_pdf(
 
     row_count = len(tx_list) if tx_list else 1
     e = html.escape
+    fmap = resolve_vds_mapping(tpl)
+    supplier_name_val = getattr(vendor, fmap['supplier_name'], '') or vendor.vendor_name
+    supplier_bin_val = getattr(vendor, fmap['supplier_bin'], '') or '-'
+    supply_field = fmap['supply_value']
+    vat_field = fmap['vat_amount']
+    vds_field = fmap['vds_deducted']
 
     if tx_list:
         tx_rows_html = []
@@ -108,26 +169,29 @@ def render_vds_pdf(
             if idx == 0:
                 left_cells = (
                     f'<td rowspan="{row_count}" class="c">1</td>'
-                    f'<td rowspan="{row_count}" class="c">{e(vendor.vendor_name)}</td>'
-                    f'<td rowspan="{row_count}" class="c">{e(vendor.bin_id or "-")}</td>'
+                    f'<td rowspan="{row_count}" class="c">{e(supplier_name_val)}</td>'
+                    f'<td rowspan="{row_count}" class="c">{e(supplier_bin_val)}</td>'
                     f'<td rowspan="{row_count}" class="c">{e(challan.challan_number if challan else "-")}</td>'
                     f'<td rowspan="{row_count}" class="c">{e(challan.challan_date.strftime("%d-%m-%Y") if challan else "-")}</td>'
                 )
             else:
                 left_cells = ''
+            supply_val = getattr(tx, supply_field, Decimal('0.00')) or Decimal('0.00')
+            vat_val = getattr(tx, vat_field, Decimal('0.00')) or Decimal('0.00')
+            vds_val = getattr(tx, vds_field, Decimal('0.00')) or Decimal('0.00')
             tx_rows_html.append(
                 f'<tr>{left_cells}'
-                f'<td class="r">{_fmt_tk(tx.total_bill_amount)}</td>'
-                f'<td class="r">{_fmt_tk(tx.vat_amount)}</td>'
-                f'<td class="r">{_fmt_tk(tx.vat_amount)}</td></tr>'
+                f'<td class="r">{_fmt_tk(supply_val)}</td>'
+                f'<td class="r">{_fmt_tk(vat_val)}</td>'
+                f'<td class="r">{_fmt_tk(vds_val)}</td></tr>'
             )
         body_rows = '\n'.join(tx_rows_html)
     else:
         body_rows = (
             f'<tr>'
             f'<td class="c">1</td>'
-            f'<td class="c">{e(vendor.vendor_name)}</td>'
-            f'<td class="c">{e(vendor.bin_id or "-")}</td>'
+            f'<td class="c">{e(supplier_name_val)}</td>'
+            f'<td class="c">{e(supplier_bin_val)}</td>'
             f'<td class="c">{e(challan.challan_number if challan else "-")}</td>'
             f'<td class="c">{e(challan.challan_date.strftime("%d-%m-%Y") if challan else "-")}</td>'
             f'<td class="r">0</td><td class="r">0</td><td class="r">0</td>'

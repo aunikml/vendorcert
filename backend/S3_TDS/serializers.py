@@ -1,9 +1,12 @@
 from rest_framework import serializers
 from .models import TreasuryChallan, S3TDSCertificate, Schedule3Template
-from .services import get_vendor_tds_summary
+from .services import get_vendor_tds_summary, resolve_s3_mapping, S3_FIELD_OPTIONS
 
 
 class Schedule3TemplateSerializer(serializers.ModelSerializer):
+    resolved_field_mapping = serializers.SerializerMethodField()
+    available_field_options = serializers.SerializerMethodField()
+
     class Meta:
         model = Schedule3Template
         fields = [
@@ -43,17 +46,33 @@ class Schedule3TemplateSerializer(serializers.ModelSerializer):
             'vds_withholder_name',
             'vds_withholder_address',
             'vds_withholder_bin',
+            'field_mapping',
+            'resolved_field_mapping',
+            'available_field_options',
             'created_at',
             'updated_at',
         ]
-        read_only_fields = ['id', 'created_at', 'updated_at']
+        read_only_fields = ['id', 'resolved_field_mapping', 'available_field_options', 'created_at', 'updated_at']
+
+    def get_resolved_field_mapping(self, obj):
+        return resolve_s3_mapping(obj)
+
+    def get_available_field_options(self, obj):
+        return {
+            k: [{'value': v, 'label': lbl} for v, lbl in opts]
+            for k, opts in S3_FIELD_OPTIONS.items()
+        }
 
 
 class TreasuryChallanSerializer(serializers.ModelSerializer):
+    vendor_name = serializers.CharField(source='vendor.vendor_name', read_only=True, default=None)
+
     class Meta:
         model = TreasuryChallan
         fields = [
             'id',
+            'vendor',
+            'vendor_name',
             'challan_number',
             'challan_date',
             'bank_name',

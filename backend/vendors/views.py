@@ -1,7 +1,9 @@
+from datetime import datetime
 import json
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 import openpyxl
 from django.core.files.base import ContentFile
+from django.db import transaction
 from django.db.models import Q, Sum, ProtectedError
 from django.utils import timezone
 from rest_framework import viewsets, filters, status
@@ -11,15 +13,15 @@ from rest_framework.response import Response
 from django_filters.rest_framework import DjangoFilterBackend
 
 from accounts.permissions import HasDjangoPermission
-from aggregation.models import VendorTransaction
+from aggregation.models import VendorTransaction, VendorAggregation
 from aggregation.serializers import VendorTransactionSerializer
 from audit.services import log_audit_event
 from imports.models import CertificateBatch
 from imports.serializers import BatchValidationErrorSerializer
 from imports.services import validate_batch_csv, process_batch_csv
 from organizations.models import Organization
-from .excel_services import inspect_xlsx_workbook, sheet_to_csv_bytes
-from .models import Vendor
+from .excel_services import inspect_xlsx_workbook, sheet_to_csv_bytes, parse_vendor_master_rows
+from .models import Vendor, normalize_vendor_name
 from .serializers import VendorSerializer
 
 
@@ -37,12 +39,16 @@ class VendorViewSet(viewsets.ModelViewSet):
         'destroy': 'vendors.delete_vendor',
         'transactions': 'aggregation.view_vendortransaction',
         'upload_csv': 'vendors.add_vendor',
+        'upload_vendors': 'vendors.add_vendor',
         'inspect_xlsx': 'vendors.add_vendor',
         'import_xlsx': 'vendors.add_vendor',
     }
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
     filterset_fields = ['status']
-    search_fields = ['vendor_code', 'vendor_name', 'email', 'tax_id', 'bin_id']
+    search_fields = [
+        'vendor_code', 'vendor_name', 'email', 'phone', 'tax_id', 'bin_id',
+        'account_number', 'bank_name', 'routing_number', 'account_name',
+    ]
     ordering_fields = ['vendor_name', 'vendor_code', 'status', 'created_at']
     ordering = ['vendor_name']
 
@@ -93,9 +99,81 @@ class VendorViewSet(viewsets.ModelViewSet):
         )
         return Response(status=status.HTTP_204_NO_CONTENT)
 
-    @action(detail=True, methods=['get'])
+    @action(detail=True, methods=['get', 'post'])
     def transactions(self, request, pk=None):
         vendor = self.get_object()
+        if request.method == 'POST':
+            if not (request.user.is_superuser or request.user.has_perm('vendors.change_vendor')):
+                return Response({'detail': 'Permission denied.'}, status=status.HTTP_403_FORBIDDEN)
+
+            def _dec(key, default='0.00'):
+                raw = str(request.data.get(key, '') or '').strip()
+                if not raw:
+                    return Decimal(default)
+                try:
+                    return Decimal(raw.replace(',', '')).quantize(Decimal('0.01'))
+                except InvalidOperation:
+                    raise ValueError(f"Invalid numeric value for {key}.")
+
+            pdate_raw = (request.data.get('payment_date') or '').strip()
+            pdate = None
+            if pdate_raw:
+                try:
+                    pdate = datetime.strptime(pdate_raw, '%Y-%m-%d').date()
+                except ValueError:
+                    return Response({'detail': 'payment_date must be YYYY-MM-DD.'}, status=status.HTTP_400_BAD_REQUEST)
+
+            ref_date = pdate or timezone.localdate()
+            try:
+                total_bill = _dec('total_bill_amount')
+                vat_pct = _dec('vat_percentage') if request.data.get('vat_percentage') not in (None, '') else None
+                vat_amt = _dec('vat_amount')
+                tax_pct = _dec('tax_percentage') if request.data.get('tax_percentage') not in (None, '') else None
+                tax_amt = _dec('tax_amount')
+                net_amt = _dec('net_amount') if request.data.get('net_amount') not in (None, '') else (total_bill - vat_amt - tax_amt)
+                net_bank = _dec('net_payment_by_bank') if request.data.get('net_payment_by_bank') not in (None, '') else net_amt
+            except ValueError as exc:
+                return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+            batch, _ = CertificateBatch.objects.get_or_create(
+                batch_reference=f"MANUAL-{ref_date.year}-{ref_date.month:02d}",
+                defaults={
+                    'reporting_month': ref_date.month,
+                    'reporting_year': ref_date.year,
+                    'financial_year': f"{ref_date.year}-{ref_date.year + 1}",
+                    'uploaded_by': request.user,
+                    'status': CertificateBatch.STATUS_APPROVED,
+                },
+            )
+            next_row = (VendorTransaction.objects.filter(batch=batch).order_by('-source_row_number').values_list('source_row_number', flat=True).first() or 0) + 1
+            tx = VendorTransaction.objects.create(
+                batch=batch,
+                vendor=vendor,
+                items=(request.data.get('items') or '').strip(),
+                total_bill_amount=total_bill,
+                net_bill_without_toll=total_bill,
+                vat_percentage=vat_pct,
+                vat_amount=vat_amt,
+                tax_percentage=tax_pct,
+                tax_amount=tax_amt,
+                net_amount=net_amt,
+                net_payment_by_bank=net_bank,
+                budget_code=(request.data.get('budget_code') or '').strip(),
+                remarks=(request.data.get('remarks') or '').strip(),
+                payment_date=pdate,
+                source_row_number=next_row,
+            )
+            log_audit_event(
+                user=request.user,
+                action='create_vendor_transaction',
+                module='vendors',
+                object_type='VendorTransaction',
+                object_id=tx.id,
+                description=f"Added transaction for '{vendor.vendor_name}' ({total_bill}).",
+                request=request,
+            )
+            return Response(VendorTransactionSerializer(tx).data, status=status.HTTP_201_CREATED)
+
         qs = VendorTransaction.objects.select_related('batch').filter(vendor=vendor)
 
         year = request.query_params.get('year')
@@ -154,6 +232,122 @@ class VendorViewSet(viewsets.ModelViewSet):
 
         serializer = VendorTransactionSerializer(qs, many=True)
         return Response({'results': serializer.data, 'count': qs.count(), 'summary': summary})
+
+    @action(detail=True, methods=['patch', 'delete'], url_path=r'transactions/(?P<tx_id>\d+)')
+    def transaction_detail(self, request, pk=None, tx_id=None):
+        """Update or delete a single transaction belonging to this vendor."""
+        vendor = self.get_object()
+        if not (request.user.is_superuser or request.user.has_perm('vendors.change_vendor')):
+            return Response({'detail': 'Permission denied.'}, status=status.HTTP_403_FORBIDDEN)
+
+        tx = VendorTransaction.objects.select_related('batch').filter(pk=tx_id, vendor=vendor).first()
+        if not tx:
+            return Response({'detail': 'Transaction not found for this vendor.'}, status=status.HTTP_404_NOT_FOUND)
+
+        if request.method == 'DELETE':
+            batch = tx.batch
+            tx_pk = tx.id
+            tx.delete()
+            self._sync_vendor_aggregation(batch, vendor)
+            log_audit_event(
+                user=request.user,
+                action='delete_vendor_transaction',
+                module='vendors',
+                object_type='VendorTransaction',
+                object_id=tx_pk,
+                description=f"Deleted transaction #{tx_pk} for '{vendor.vendor_name}'.",
+                request=request,
+            )
+            return Response(status=status.HTTP_204_NO_CONTENT)
+
+        def _parse_dec(key, allow_null=False):
+            raw = request.data.get(key)
+            if raw is None or str(raw).strip() == '':
+                return None if allow_null else Decimal('0.00')
+            try:
+                return Decimal(str(raw).strip().replace(',', '')).quantize(Decimal('0.01'))
+            except InvalidOperation:
+                raise ValueError(f"Invalid numeric value for {key}.")
+
+        if 'payment_date' in request.data:
+            pdate_raw = (request.data.get('payment_date') or '').strip()
+            if not pdate_raw:
+                tx.payment_date = None
+            else:
+                try:
+                    tx.payment_date = datetime.strptime(pdate_raw, '%Y-%m-%d').date()
+                except ValueError:
+                    return Response({'detail': 'payment_date must be YYYY-MM-DD.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        for str_field in ('items', 'budget_code', 'remarks'):
+            if str_field in request.data:
+                setattr(tx, str_field, (request.data.get(str_field) or '').strip())
+
+        try:
+            for dec_field in (
+                'total_bill_amount',
+                'toll_vds_tds_not_applicable',
+                'net_bill_without_toll',
+                'vat_amount',
+                'tax_amount',
+                'net_amount',
+                'exempted_amount',
+                'other_adjusting',
+                'net_payment_by_bank',
+            ):
+                if dec_field in request.data:
+                    setattr(tx, dec_field, _parse_dec(dec_field, allow_null=False))
+
+            for nullable_dec in ('vat_percentage', 'tax_percentage'):
+                if nullable_dec in request.data:
+                    setattr(tx, nullable_dec, _parse_dec(nullable_dec, allow_null=True))
+        except ValueError as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        if 'total_bill_amount' in request.data and 'net_bill_without_toll' not in request.data:
+            tx.net_bill_without_toll = tx.total_bill_amount - (tx.toll_vds_tds_not_applicable or Decimal('0.00'))
+
+        tx.save()
+        self._sync_vendor_aggregation(tx.batch, vendor)
+        log_audit_event(
+            user=request.user,
+            action='update_vendor_transaction',
+            module='vendors',
+            object_type='VendorTransaction',
+            object_id=tx.id,
+            description=f"Updated transaction #{tx.id} for '{vendor.vendor_name}' ({tx.total_bill_amount}).",
+            request=request,
+        )
+        return Response(VendorTransactionSerializer(tx).data)
+
+    @staticmethod
+    def _sync_vendor_aggregation(batch, vendor):
+        """Keep VendorAggregation in sync when a vendor's transaction is edited or deleted."""
+        if not batch:
+            return
+        qs = VendorTransaction.objects.filter(batch=batch, vendor=vendor)
+        cnt = qs.count()
+        if cnt == 0:
+            VendorAggregation.objects.filter(batch=batch, vendor=vendor).delete()
+            return
+        agg_record = VendorAggregation.objects.filter(batch=batch, vendor=vendor).first()
+        if not agg_record:
+            return
+        sums = qs.aggregate(
+            total_bill_amount=Sum('total_bill_amount'),
+            total_toll_vds_tds_not_applicable=Sum('toll_vds_tds_not_applicable'),
+            total_net_bill_without_toll=Sum('net_bill_without_toll'),
+            total_vat=Sum('vat_amount'),
+            total_tax=Sum('tax_amount'),
+            total_net_amount=Sum('net_amount'),
+            total_exempted=Sum('exempted_amount'),
+            total_other_adjusting=Sum('other_adjusting'),
+            total_net_payment_by_bank=Sum('net_payment_by_bank'),
+        )
+        agg_record.transaction_count = cnt
+        for k, v in sums.items():
+            setattr(agg_record, k, v or Decimal('0.00'))
+        agg_record.save()
 
     @action(detail=False, methods=['post'], url_path='upload-csv', parser_classes=[MultiPartParser, FormParser])
     def upload_csv(self, request):
@@ -345,4 +539,55 @@ class VendorViewSet(viewsets.ModelViewSet):
             'total_transactions': total_tx,
             'total_vendors_processed': total_vendors_sum,
             'results': results,
+        }, status=status.HTTP_201_CREATED)
+
+    @action(detail=False, methods=['post'], url_path='upload-vendors', parser_classes=[MultiPartParser, FormParser])
+    def upload_vendors(self, request):
+        uploaded_file = request.FILES.get('file')
+        if not uploaded_file:
+            return Response({'detail': 'No file provided.'}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            rows = parse_vendor_master_rows(uploaded_file, uploaded_file.name)
+        except ValueError as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+        created_count = 0
+        updated_count = 0
+        with transaction.atomic():
+            for row in rows:
+                norm_name = normalize_vendor_name(row['vendor_name'])
+                vendor = Vendor.objects.filter(normalized_name=norm_name).first()
+                if vendor:
+                    for field in ('address', 'tax_id', 'bin_id', 'phone', 'account_number', 'bank_name', 'branch_name', 'routing_number', 'account_name'):
+                        if row.get(field):
+                            setattr(vendor, field, row[field])
+                    vendor.save()
+                    updated_count += 1
+                else:
+                    Vendor.objects.create(
+                        vendor_name=norm_name,
+                        address=row.get('address', ''),
+                        tax_id=row.get('tax_id', ''),
+                        bin_id=row.get('bin_id', ''),
+                        phone=row.get('phone', ''),
+                        account_number=row.get('account_number', ''),
+                        bank_name=row.get('bank_name', ''),
+                        branch_name=row.get('branch_name', ''),
+                        routing_number=row.get('routing_number', ''),
+                        account_name=row.get('account_name', ''),
+                    )
+                    created_count += 1
+
+        log_audit_event(
+            user=request.user,
+            action='upload_vendors',
+            module='vendors',
+            object_type='Vendor',
+            description=f"Uploaded vendor master '{uploaded_file.name}': {created_count} created, {updated_count} updated.",
+            request=request,
+        )
+        return Response({
+            'detail': f'Processed {created_count + updated_count} vendors ({created_count} created, {updated_count} updated).',
+            'created': created_count,
+            'updated': updated_count,
         }, status=status.HTTP_201_CREATED)

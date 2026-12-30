@@ -1,9 +1,12 @@
 from rest_framework import serializers
 from .models import VdsCertificate, VdsTemplate
-from .services import get_vendor_vds_summary
+from .services import get_vendor_vds_summary, resolve_vds_mapping, VDS_FIELD_OPTIONS
 
 
 class VdsTemplateSerializer(serializers.ModelSerializer):
+    resolved_field_mapping = serializers.SerializerMethodField()
+    available_field_options = serializers.SerializerMethodField()
+
     class Meta:
         model = VdsTemplate
         fields = [
@@ -39,10 +42,22 @@ class VdsTemplateSerializer(serializers.ModelSerializer):
             'footnote_text',
             'signatory_name',
             'signatory_designation',
+            'field_mapping',
+            'resolved_field_mapping',
+            'available_field_options',
             'created_at',
             'updated_at',
         ]
-        read_only_fields = ['id', 'created_at', 'updated_at']
+        read_only_fields = ['id', 'resolved_field_mapping', 'available_field_options', 'created_at', 'updated_at']
+
+    def get_resolved_field_mapping(self, obj):
+        return resolve_vds_mapping(obj)
+
+    def get_available_field_options(self, obj):
+        return {
+            k: [{'value': v, 'label': lbl} for v, lbl in opts]
+            for k, opts in VDS_FIELD_OPTIONS.items()
+        }
 
 
 class VdsCertificateSerializer(serializers.ModelSerializer):

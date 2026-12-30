@@ -60,6 +60,9 @@ class Schedule3Template(models.Model):
     vds_withholder_address = models.CharField(max_length=255, default='Kha 224, Pragati Sarani, Merul Badda, Dhaka')
     vds_withholder_bin = models.CharField(max_length=100, default='000697679-0101')
 
+    # Database field mapping for printed certificate slots
+    field_mapping = models.JSONField(default=dict, blank=True)
+
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -78,6 +81,13 @@ class Schedule3Template(models.Model):
 
 
 class TreasuryChallan(models.Model):
+    vendor = models.ForeignKey(
+        Vendor,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='challans',
+    )
     challan_number = models.CharField(max_length=100, unique=True, db_index=True)
     challan_date = models.DateField()
     bank_name = models.CharField(max_length=150, default='BRAC')

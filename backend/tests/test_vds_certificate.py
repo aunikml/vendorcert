@@ -102,9 +102,12 @@ def test_vds_certificate_preview_create_and_download_pdf():
         'use_custom_logo_positions': True,
         'center_logo_x_mm': 92.0,
         'center_logo_y_mm': 12.0,
+        'field_mapping': {'supply_value': 'net_bill_without_toll', 'vds_deducted': 'exempted_amount'},
     }, format='json')
     assert patch_resp.status_code == 200
     assert patch_resp.data['center_logo_x_mm'] == 92.0
+    assert patch_resp.data['resolved_field_mapping']['supply_value'] == 'net_bill_without_toll'
+    assert patch_resp.data['resolved_field_mapping']['vds_deducted'] == 'exempted_amount'
     prev_pdf = client.get('/api/vds-certificates/template/preview-pdf/')
     assert prev_pdf.status_code == 200
     assert prev_pdf.content.startswith(b'%PDF')

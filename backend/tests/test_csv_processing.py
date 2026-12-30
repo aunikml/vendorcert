@@ -134,3 +134,39 @@ def test_brac_ied_csv_format_parsing_and_aggregation():
     assert bci_agg.total_bill_amount == Decimal('63580.00')
     assert bci_agg.total_tax == Decimal('2200.00')
 
+
+@pytest.mark.django_db
+def test_bulk_csv_vendor_id_and_reconcilliation_footer():
+    existing_vendor = Vendor.objects.create(
+        vendor_name='Camera Bazar Ltd',
+        account_number='ACC-998877',
+    )
+    csv_data = (
+        "BRAC IED,,,,,,,,,,,,,,,\n"
+        "VAT TAX Calc of Vendor Bill,,,,,,,,,,,,,,,\n"
+        "Paid on July 2025,,,,,,,,,,,,,,,\n"
+        "Vendor ID,Items,Total Bill Amount,Toll/Amount of VDS TDS not Applicable,Net Bill without Toll,Description,VAT % rate,VAT,Tx % Rate,TAX,Net Amount,Exempted will be added,Other Adjusting,Net Payment by Bank,Budget Code,Remarks,Payment Date\n"
+        'ACC-998877,Camera Bazar,"  360,106 ",  -   ,"  360,106 ","Camera Bazar,HDD& SSD Purchase , Inv: 2024-2025-002",10,"  32,737 ",5%,"  16,368 ","  311,001 ",  -   ,  -   ,"  311,001 ",111-580909-16,,2-Jul-2025\n'
+        ',,"  360,106 ",,"  360,106 ",,,"  32,737 ",,"  16,368 ","  311,001 ",,,"  311,001 ",,,\n'
+        ',,,,,,"  (25,394)",,,,,,,,,,\n'
+        "Reconcilliation of TDS July 2025,,,,,Reconcilliation of VDS July 2025,,,,,,,,,,\n"
+        "Based on Out Total Summary Sheet,,,360106,,,,,,,,,,,,,\n"
+    )
+    batch = CertificateBatch.objects.create(
+        reporting_month=7,
+        reporting_year=2025,
+        financial_year='2025-2026',
+    )
+    batch.original_file = SimpleUploadedFile('july_2025.csv', csv_data.encode('utf-8'), content_type='text/csv')
+    batch.original_filename = 'july_2025.csv'
+    batch.save()
+
+    result = process_batch_csv(batch)
+    assert result['total_transactions'] == 1
+    assert result['total_vendors'] == 1
+    tx = VendorTransaction.objects.get(batch=batch)
+    assert tx.vendor_id == existing_vendor.id
+    assert tx.total_bill_amount == Decimal('360106.00')
+    assert tx.tax_amount == Decimal('16368.00')
+
+
